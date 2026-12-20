@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private boolean busy;
     private boolean diagnosticsVisible;
     private boolean resumed;
+    private DownloadService.Snapshot previousDownload;
 
     public static int threadsForPercent(int percent) {
         final int max = Math.min(8, Math.max(1, Runtime.getRuntime().availableProcessors()));
@@ -80,7 +81,7 @@ public final class MainActivity extends Activity {
         home = panel(); diagnosticPage = panel();
         buildHome(); buildDiagnostics();
         showHome(); setContentView(scroll);
-        refreshButtons(); refreshModel();
+        refreshButtons(); refreshModel(); refreshDownload();
     }
     private int dp(float x) { return Math.round(x * getResources().getDisplayMetrics().density); }
     private LinearLayout panel() {
@@ -167,19 +168,20 @@ public final class MainActivity extends Activity {
                 .putInt("cpu_percent",(cpu.getProgress()+1)*10).apply();
     }
     private void refreshButtons() {
-        boolean ready=model.isReady();
-        download.setEnabled(!busy && !ready); speak.setEnabled(!busy && ready); unload.setEnabled(!busy && ready);
-        test.setEnabled(!busy && ready); stop.setEnabled(busy);
-        voice.setEnabled(!busy); quality.setEnabled(!busy); speed.setEnabled(!busy); cpu.setEnabled(!busy); input.setEnabled(!busy);
+        boolean ready=model.isReady(); boolean downloading=DownloadService.snapshot().active(); boolean occupied=busy||downloading;
+        download.setEnabled(!occupied && !ready); speak.setEnabled(!occupied && ready); unload.setEnabled(!occupied && ready);
+        test.setEnabled(!occupied && ready); stop.setEnabled(occupied);
+        voice.setEnabled(!occupied); quality.setEnabled(!occupied); speed.setEnabled(!occupied); cpu.setEnabled(!occupied); input.setEnabled(!occupied);
     }
     private void refreshModel() {
+        if(DownloadService.snapshot().active())return;
         boolean ready=model.isReady();
         modelStatus.setText(ready?"Модель установлена. Для синтеза интернет не нужен."
                 :String.format(Locale.US,"Модель не установлена · загрузка %.1f МБ с официального источника",model.downloadBytes()/1_000_000.0));
     }
     private void setStatus(String message) { status.setText(message); if(diagnosticStatus!=null) diagnosticStatus.setText(message); }
     private boolean begin(String message) {
-        if (busy || destroyed) return false;
+        if (busy || destroyed || DownloadService.snapshot().active()) return false;
         busy=true; cancelled.set(false); setStatus(message); refreshButtons(); return true;
     }
     private void finish(String message) {
@@ -188,26 +190,41 @@ public final class MainActivity extends Activity {
         refreshButtons(); refreshModel(); refreshDiagnostics();
     }
     private void post(Runnable action) { ui.post(() -> { if (!destroyed) action.run(); }); }
+    private void refreshDownload() {
+        DownloadService.Snapshot d=DownloadService.snapshot();
+        if(d==previousDownload)return;
+        previousDownload=d;
+        if(d.active()) {
+            progress.setVisibility(View.VISIBLE);
+            progress.setProgress(d.total>0?(int)Math.max(0,Math.min(1000,d.loaded*1000.0/d.total)):0);
+            modelStatus.setText(String.format(Locale.US,"%.1f / %.1f МБ · %s",d.loaded/1_000_000.0,d.total/1_000_000.0,d.file));
+            setStatus(d.message);
+        } else {
+            progress.setVisibility(View.GONE); refreshModel();
+            if(d.state!=DownloadService.IDLE&&!busy) setStatus(d.message);
+        }
+        refreshButtons();
+    }
     private void install() {
-        if (!begin("Загрузка модели…")) return;
-        progress.setVisibility(View.VISIBLE); progress.setProgress(0);
-        modelStatus.setText("Начинается загрузка…");
-        worker.execute(() -> {
-            try {
-                model.install(new ModelStore.Observer() {
-                    public boolean cancelled() {return MainActivity.this.cancelled.get() || destroyed;}
-                    public void progress(long loaded, long total, String name) {
-                        post(() -> {
-                            if (total>0) progress.setProgress((int)Math.min(1000,loaded*1000.0/total));
-                            modelStatus.setText(String.format(Locale.US,"%.1f / %.1f МБ · %s",loaded/1_000_000.0,total/1_000_000.0,name));
-                        });
-                    }
-                });
-                post(() -> finish(cancelled.get()?"Загрузка отменена": model.isReady()?"Модель готова":"Модель не готова"));
-            } catch (Exception e) { post(() -> finish(cancelled.get()?"Загрузка отменена":"Не удалось загрузить модель. Проверьте соединение и свободное место.")); }
-        });
+        if(busy||destroyed||DownloadService.snapshot().active())return;
+        try { DownloadService.launch(this,model.downloadBytes()); }
+        catch(RuntimeException e) { setStatus("Не удалось начать фоновую загрузку"); }
+        refreshDownload();
+        // A denial only hides the notification drawer entry; it does not prevent the FGS.
+        if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED
+                && !prefs.getBoolean("asked_download_notifications",false)) {
+            prefs.edit().putBoolean("asked_download_notifications",true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},708);
+        }
     }
     private void requestStop() {
+        if(DownloadService.snapshot().active()) {
+            try {DownloadService.requestCancel(this);}catch(RuntimeException e){setStatus("Не удалось передать отмену");}
+            refreshDownload(); return;
+        }
+        requestStopLocal();
+    }
+    private void requestStopLocal() {
         if (!busy) return;
         cancelled.set(true); setStatus("Останавливается…");
         AudioTrack active=track; if(active!=null) try { active.pause(); } catch(IllegalStateException ignored) {}
@@ -284,7 +301,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void refreshDiagnostics() { if(diagnosticsVisible && !destroyed) diagnosticText.setText(diagnostics.currentStats()); }
-    private final Runnable tick=new Runnable() { public void run(){ if(resumed&&!destroyed){refreshDiagnostics();ui.postDelayed(this,1000);} } };
+    private final Runnable tick=new Runnable() { public void run(){ if(resumed&&!destroyed){refreshDownload();refreshDiagnostics();ui.postDelayed(this,1000);} } };
     private void chooseExport() {
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("text/plain");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"BlueVoice-diagnostics.txt");startActivityForResult(i,EXPORT_REQUEST);
     }
@@ -300,11 +317,11 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onStart() { super.onStart(); diagnostics.start(); }
-    @Override protected void onResume() { super.onResume(); resumed=true;ui.removeCallbacks(tick);ui.post(tick); refreshModel(); refreshButtons(); }
+    @Override protected void onResume() { super.onResume(); resumed=true;ui.removeCallbacks(tick);ui.post(tick); refreshModel();refreshDownload(); refreshButtons(); }
     @Override protected void onPause() { resumed=false;ui.removeCallbacks(tick);super.onPause(); }
-    @Override protected void onStop() { requestStop();diagnostics.stop();super.onStop(); }
+    @Override protected void onStop() { requestStopLocal();diagnostics.stop();super.onStop(); }
     @Override protected void onDestroy() {
-        requestStop();destroyed=true;ui.removeCallbacksAndMessages(null);
+        requestStopLocal();destroyed=true;ui.removeCallbacksAndMessages(null);
         worker.execute(diagnostics::close);worker.shutdown();super.onDestroy();
     }
 }

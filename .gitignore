@@ -70,3 +70,5 @@
 *.pyc
 .DS_Store
 *.zip
+
+**/diagtests/**/classes/
