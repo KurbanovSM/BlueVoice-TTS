@@ -1,0 +1,216 @@
+{
+  "model": "BlueV3 3.0.1",
+  "revision": "e9fbcd90b01e0f265c176ce00533bb14fc329944",
+  "files": [
+    {
+      "path": "LICENSE.OpenRAIL-M",
+      "dest": "LICENSE.OpenRAIL-M",
+      "bytes": 15007,
+      "sha256": "0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f"
+    },
+    {
+      "path": "LICENSES.md",
+      "dest": "LICENSES.md",
+      "bytes": 4677,
+      "sha256": "0ce770be5624497199372d0bd6728f1c674fc137bb4a8d7fb951c2dc1f1d8730"
+    },
+    {
+      "path": "frontend/polyg2p_data/LICENSE",
+      "dest": "polyg2p/LICENSE",
+      "bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "path": "frontend/polyg2p_data/NOTICE",
+      "dest": "polyg2p/NOTICE",
+      "bytes": 2734,
+      "sha256": "1a5544c762f18316b934e03db8ced24931f752f5332aa70c3bb15ca1ba92a114"
+    },
+    {
+      "path": "frontend/polyg2p_data/de.lex",
+      "dest": "polyg2p/de.lex",
+      "bytes": 17815772,
+      "sha256": "eeb7df564ef1bc894bf7cc39f0f054f5c516d38c2119922ac69ff8c31681594c"
+    },
+    {
+      "path": "frontend/polyg2p_data/en-large.g2p",
+      "dest": "polyg2p/en-large.g2p",
+      "bytes": 4880559,
+      "sha256": "a119ddaabc98ceb2696f2d9af52cfc0733388286d489b175c43129365ea15c4b"
+    },
+    {
+      "path": "frontend/polyg2p_data/en.g2p",
+      "dest": "polyg2p/en.g2p",
+      "bytes": 1780155,
+      "sha256": "2f638c5358a2a90075a575024d747931d1d92160e18ce0f9ed7176894a366808"
+    },
+    {
+      "path": "frontend/polyg2p_data/en.lex",
+      "dest": "polyg2p/en.lex",
+      "bytes": 2759393,
+      "sha256": "713aaed9ce1891e111eab2d213df560f043947b9268c6411b26a8c756ea99d32"
+    },
+    {
+      "path": "frontend/polyg2p_data/it.lex",
+      "dest": "polyg2p/it.lex",
+      "bytes": 516990,
+      "sha256": "9f7e3363abe1beaeb6eab1d5393388d9f91b877491ade9841f47a27a871554f7"
+    },
+    {
+      "path": "frontend/polyg2p_data/ru_accents.lex",
+      "dest": "polyg2p/ru_accents.lex",
+      "bytes": 5529194,
+      "sha256": "505e3235f41a61fb54af70fb0a426f6ae68bb75e4d422841f4063a08865c8b07"
+    },
+    {
+      "path": "frontend/polyg2p_data/ru_homographs.lex",
+      "dest": "polyg2p/ru_homographs.lex",
+      "bytes": 82364,
+      "sha256": "27a3bb226121130717c7e44fb21a25b826e1e5b77900f0a151bdf560bbaaa9e0"
+    },
+    {
+      "path": "frontend/polyg2p_data/ru_suffix.lex",
+      "dest": "polyg2p/ru_suffix.lex",
+      "bytes": 399562,
+      "sha256": "139cf5af5174d9408b27c428be5b341aaeeac144f3dd23bed0ab740a2b871ea6"
+    },
+    {
+      "path": "frontend/polyg2p_data/ru_yo.lex",
+      "dest": "polyg2p/ru_yo.lex",
+      "bytes": 2163336,
+      "sha256": "16dbb14ea719a5f8562f64a41873e701c6163737cb03af55efa038c07b112165"
+    },
+    {
+      "path": "frontend/polyg2p_data/ru_yo_homographs.lex",
+      "dest": "polyg2p/ru_yo_homographs.lex",
+      "bytes": 19043,
+      "sha256": "057cddf02713732706127274c796a6f418ad7096679ac532f7c31cf7c9266064"
+    },
+    {
+      "path": "onnx_plain/duration_predictor_style.onnx",
+      "dest": "duration_predictor_style.onnx",
+      "bytes": 1509423,
+      "sha256": "6183799b82d52e56d3e6a3103e376749f3fd937fe5c9d5fcdcb5dd8c28ba71db"
+    },
+    {
+      "path": "onnx_plain/text_encoder.onnx",
+      "dest": "text_encoder.onnx",
+      "bytes": 27934737,
+      "sha256": "3bf83ff84f8d2a2108d6f379c897f87ca9b41c81ea8314bc6938ff1878389ba8"
+    },
+    {
+      "path": "onnx_plain/tts.json",
+      "dest": "tts.json",
+      "bytes": 8654,
+      "sha256": "38c65e35451577954dd94eaf7fc619b8231cc37b3328ffb95556fa821983ef48"
+    },
+    {
+      "path": "onnx_plain/vector_estimator.onnx",
+      "dest": "vector_estimator.onnx",
+      "bytes": 256529676,
+      "sha256": "674f90f97916ef6b8616fbdd5621aabdc2b7a607f55f9ffbf5a6071f429afd7c"
+    },
+    {
+      "path": "onnx_plain/vocab.json",
+      "dest": "vocab.json",
+      "bytes": 3382,
+      "sha256": "9cf96e595f62ea8a36d3be6724b06fb821614c2938d0724852d1a25feff5bad5"
+    },
+    {
+      "path": "onnx_plain/vocoder.onnx",
+      "dest": "vocoder.onnx",
+      "bytes": 101421247,
+      "sha256": "f35818e457be14da1b51c70347d5c06e3dbd1839f5acb3486afb8fd4d84c3f7d"
+    },
+    {
+      "path": "voices/adam.json",
+      "dest": "voices/adam.json",
+      "bytes": 288306,
+      "sha256": "6b296fe8cb515aca19c5e6accdfc755fe9450867cdd2c4a223414b8e7a734d03"
+    },
+    {
+      "path": "voices/ariel.json",
+      "dest": "voices/ariel.json",
+      "bytes": 288782,
+      "sha256": "ac793ec51a7c4cf9fe4980fe254cbdb04f42ac2fbf37007b6e714a9348b9d6f2"
+    },
+    {
+      "path": "voices/daniel.json",
+      "dest": "voices/daniel.json",
+      "bytes": 288934,
+      "sha256": "4114b4183caa2f6336f575d380b877ea23015adc92f8d5184c9fef1b031c143a"
+    },
+    {
+      "path": "voices/david.json",
+      "dest": "voices/david.json",
+      "bytes": 288731,
+      "sha256": "07a2f81ac84142602c1c90dcea254af5c8497c4f116f71b2aaa403764c795945"
+    },
+    {
+      "path": "voices/emma.json",
+      "dest": "voices/emma.json",
+      "bytes": 288500,
+      "sha256": "e547c10547a306d3b81448c56e49a6ab03fababce23f15dc121eee19f4a1e9c4"
+    },
+    {
+      "path": "voices/ethan.json",
+      "dest": "voices/ethan.json",
+      "bytes": 288722,
+      "sha256": "441e9ed43f163784d435353fe8baca5fb90a978450542eb993d6e656ceef3ab0"
+    },
+    {
+      "path": "voices/jonathan.json",
+      "dest": "voices/jonathan.json",
+      "bytes": 288527,
+      "sha256": "90f38ae4f18f585419c2705ed5ce0099a4e591258f75d5e872536318ff16bcd9"
+    },
+    {
+      "path": "voices/lily.json",
+      "dest": "voices/lily.json",
+      "bytes": 288400,
+      "sha256": "8e3d320955ff8faf9ee5363111f9883ad476dd60d9919137d2851dd8c1ecefc1"
+    },
+    {
+      "path": "voices/maya.json",
+      "dest": "voices/maya.json",
+      "bytes": 288319,
+      "sha256": "e0e1ab7de876c6097b2c3e378ed4add4aef2744d98a7755c38e684f2d3760c41"
+    },
+    {
+      "path": "voices/michael.json",
+      "dest": "voices/michael.json",
+      "bytes": 288321,
+      "sha256": "6ddf319b702b438cc500bee7b85be47cc42d1259282b91428679636e37b2cd91"
+    },
+    {
+      "path": "voices/noa.json",
+      "dest": "voices/noa.json",
+      "bytes": 287992,
+      "sha256": "34fea6e7746dc16399640604c8de87564bd759659ee91c536c1d30a3e9bab49d"
+    },
+    {
+      "path": "voices/sara.json",
+      "dest": "voices/sara.json",
+      "bytes": 288412,
+      "sha256": "373ff9b480cc74961c0df98f9c7cfad9feff000b5ab08237d0e22844546c97a4"
+    },
+    {
+      "path": "voices/shira.json",
+      "dest": "voices/shira.json",
+      "bytes": 288188,
+      "sha256": "b42d26f1cb8d6ae58b0df074eba753442b56291aaf8d6e5ad2ac45ab66efcd53"
+    },
+    {
+      "path": "voices/tamar.json",
+      "dest": "voices/tamar.json",
+      "bytes": 288221,
+      "sha256": "2ee2bcce78444da3f29417812695ae54d075b95fafaaa05eab40bb1e7ed19766"
+    },
+    {
+      "path": "voices/yael.json",
+      "dest": "voices/yael.json",
+      "bytes": 288284,
+      "sha256": "d8019210bc57798ae03448ecf71e58538d23a69c0c120f7989fa851fc99d1d5a"
+    }
+  ]
+}

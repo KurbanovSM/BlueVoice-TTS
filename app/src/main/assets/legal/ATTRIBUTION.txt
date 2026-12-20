@@ -1,0 +1,9 @@
+BlueVoice • независимая тестовая оболочка, не официальный выпуск MamboTTS/BlueTTS.
+MamboTTS, BlueTTS and PolyG2P: Maxim Melichov and contributors. See included licenses.
+https://github.com/maxmelichov/MamboTTS
+https://github.com/maxmelichov/BlueTTS
+https://github.com/maxmelichov/polyg2p
+BlueV3 3.0.1: https://huggingface.co/notmax123/BlueV3-onnx
+Model and voice data are not bundled. On download LICENSES.md, LICENSE.OpenRAIL-M, polyg2p/NOTICE and polyg2p/LICENSE are copied alongside the weights. Users should consult the license for their model usage. Model voice assets: see upstream voice attribution/LibriTTS-R, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/.
+Model files are unmodified. Android glue code is independent; modifications to the upstream Rust CPU adapter are documented in engine/prepare.py.
+ONNX Runtime: Copyright Microsoft Corporation, MIT.

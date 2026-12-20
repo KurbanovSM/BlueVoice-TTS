@@ -1,0 +1,371 @@
+package ru.luna.bluetts;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.os.BatteryManager;
+import android.os.Debug;
+import android.os.PowerManager;
+import android.os.Process;
+import android.os.SystemClock;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+
+import java.util.ArrayDeque;
+import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/** Foreground-only local diagnostics. No user text, generated audio, or device identifiers retained. */
+public final class Diagnostics implements AutoCloseable {
+    private static final int LIMIT = 24;
+    private final Context context;
+    private final ActivityManager activityManager;
+    private final BatteryManager batteryManager;
+    private final PowerManager powerManager;
+    private final SharedPreferences preferences;
+    private final int logicalCpus = Math.max(1, Runtime.getRuntime().availableProcessors());
+    private final ArrayDeque<String> recent = new ArrayDeque<>();
+    private ScheduledExecutorService executor;
+    private volatile Sample latest;
+    private long samplerEpoch;
+    private long sequence;
+    private Test active;
+
+    public Diagnostics(Context context) {
+        this.context = context.getApplicationContext();
+        activityManager = (ActivityManager) this.context.getSystemService(Context.ACTIVITY_SERVICE);
+        batteryManager = (BatteryManager) this.context.getSystemService(Context.BATTERY_SERVICE);
+        powerManager = (PowerManager) this.context.getSystemService(Context.POWER_SERVICE);
+        preferences = this.context.getSharedPreferences("blue_diagnostics", Context.MODE_PRIVATE);
+        restore();
+    }
+
+    private void restore() {
+        try {
+            sequence = Math.max(0, preferences.getLong("sequence", 0));
+            String raw = preferences.getString("recent", "[]");
+            // Defensive cap before parsing a bounded app-private store.
+            if (raw != null && raw.length() <= LIMIT * 4096) {
+                JSONArray entries = new JSONArray(raw);
+                for (int n = Math.max(0, entries.length() - LIMIT); n < entries.length(); n++) {
+                    String e = entries.optString(n, "");
+                    if (e.startsWith("Тест #") && e.length() <= 2048) recent.addLast(e);
+                }
+            }
+        } catch (JSONException | RuntimeException ignored) { }
+    }
+
+    /** Writes only our own formatter output to private storage, never input text. */
+    private void persist() {
+        try {
+            JSONArray entries = new JSONArray();
+            for (String e : recent) entries.put(e);
+            preferences.edit().putLong("sequence", sequence).putString("recent", entries.toString()).apply();
+        } catch (RuntimeException ignored) { }
+    }
+
+    public synchronized void start() {
+        if (executor != null) return;
+        latest = null;
+        final long epoch = ++samplerEpoch;
+        executor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "BlueDiagnostics");
+            t.setDaemon(true);
+            return t;
+        });
+        executor.scheduleWithFixedDelay(() -> sample(epoch), 0, 1000, TimeUnit.MILLISECONDS);
+    }
+
+    public synchronized void stop() {
+        ++samplerEpoch;
+        if (executor != null) {
+            executor.shutdownNow();
+            executor = null;
+        }
+        // Cannot establish uninterrupted battery measurements while not foreground.
+        if (active != null) active.batteryInvalid = true;
+    }
+
+    public void close() { stop(); }
+
+    private static final class Battery {
+        boolean knownUnplugged;
+        int temperature = Integer.MIN_VALUE;
+        long energyNwh = -1;
+        long chargeUah = -1;
+        int capacity = -1;
+    }
+
+    private Battery readBattery(boolean counters) {
+        Battery b = new Battery();
+        try {
+            Intent i = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (i != null) {
+                int plug = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+                int status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                b.knownUnplugged = plug == 0 && (status == BatteryManager.BATTERY_STATUS_DISCHARGING
+                        || status == BatteryManager.BATTERY_STATUS_NOT_CHARGING);
+                b.temperature = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+                if (b.temperature < -500 || b.temperature > 1500) b.temperature = Integer.MIN_VALUE;
+            }
+        } catch (RuntimeException ignored) { }
+        if (counters && batteryManager != null) {
+            try {
+                long e = batteryManager.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER);
+                if (e > 0) b.energyNwh = e;
+            } catch (RuntimeException ignored) { }
+            try {
+                int q = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+                if (q > 0) b.chargeUah = q;
+            } catch (RuntimeException ignored) { }
+            try {
+                int p = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                if (p >= 0 && p <= 100) b.capacity = p;
+            } catch (RuntimeException ignored) { }
+        }
+        return b;
+    }
+
+    private static final class Sample {
+        long time = SystemClock.elapsedRealtime();
+        long cpuMs = Process.getElapsedCpuTime();
+        double cpu = Double.NaN;
+        long pssKiB = -1;
+        long availableBytes = -1;
+        long totalBytes = -1;
+        int thermal = -1;
+        int batteryTemp = Integer.MIN_VALUE;
+        boolean unplugged;
+    }
+
+    private void sample(long epoch) {
+        Sample s = new Sample();
+        try {
+            Debug.MemoryInfo mem = new Debug.MemoryInfo();
+            Debug.getMemoryInfo(mem);
+            int pss = mem.getTotalPss();
+            if (pss > 0) s.pssKiB = pss;
+        } catch (RuntimeException ignored) { }
+        if (activityManager != null) {
+            try {
+                ActivityManager.MemoryInfo sys = new ActivityManager.MemoryInfo();
+                activityManager.getMemoryInfo(sys);
+                s.availableBytes = sys.availMem;
+                s.totalBytes = sys.totalMem;
+            } catch (RuntimeException ignored) { }
+        }
+        Battery b = readBattery(false);
+        s.batteryTemp = b.temperature;
+        s.unplugged = b.knownUnplugged;
+        if (powerManager != null) {
+            try { s.thermal = powerManager.getCurrentThermalStatus(); }
+            catch (RuntimeException ignored) { }
+        }
+        synchronized (this) {
+            if (samplerEpoch != epoch || executor == null) return;
+            Sample prev = latest;
+            if (prev != null) s.cpu = processCpu(prev.cpuMs, s.cpuMs, prev.time, s.time);
+            latest = s;
+            if (active != null && s.time >= active.started) {
+                if (!s.unplugged) active.batteryInvalid = true;
+                active.peakPssKiB = Math.max(active.peakPssKiB, s.pssKiB);
+                active.peakCpu = Double.isNaN(active.peakCpu) ? s.cpu :
+                        Double.isNaN(s.cpu) ? active.peakCpu : Math.max(active.peakCpu, s.cpu);
+                active.peakBatteryTemp = Math.max(active.peakBatteryTemp, s.batteryTemp);
+                active.peakThermal = Math.max(active.peakThermal, s.thermal);
+            }
+        }
+    }
+
+    private static double processCpu(long startCpu, long endCpu, long startTime, long endTime) {
+        if (endCpu < startCpu || endTime <= startTime) return Double.NaN;
+        return 100.0 * (endCpu - startCpu) / (endTime - startTime);
+    }
+
+    private static final class Test {
+        long id;
+        String settings = "Параметры: н/д";
+        long started;
+        long cpuStart;
+        long first = -1;
+        boolean batteryInvalid;
+        Battery batteryStart;
+        long peakPssKiB = -1;
+        double peakCpu = Double.NaN;
+        int peakBatteryTemp = Integer.MIN_VALUE;
+        int peakThermal = -1;
+    }
+
+    /** Start immediately before synthesis. A previous unfinished test is recorded as cancelled. */
+    public long beginTest(String label) {
+        // Do not store even caller-provided labels: caller might accidentally pass user text.
+        return beginTestInternal("Параметры: н/д");
+    }
+
+    /** Diagnostics configuration from a restricted vocabulary; never store user text. */
+    public long beginTest(boolean silentBenchmark, String voiceId, int steps, float speed, int threads) {
+        String voice = "н/д";
+        String[] stock = {"shira", "maya", "lily", "emma", "sara", "noa", "tamar", "yael", "adam", "ariel", "daniel", "david", "ethan", "jonathan", "michael"};
+        for (String v : stock) if (v.equalsIgnoreCase(voiceId)) { voice = v; break; }
+        String settings = "Режим: " + (silentBenchmark ? "тихий тест" : "прослушивание")
+                + " | Голос: " + voice
+                + " | Шаги: " + (steps >= 5 && steps <= 16 ? String.valueOf(steps) : "н/д")
+                + " | Скорость: " + (speed >= 0.8f && speed <= 1.2f ? fmt("%.2f×", speed) : "н/д")
+                + " | Потоки: " + (threads >= 1 && threads <= 8 ? String.valueOf(threads) : "н/д");
+        return beginTestInternal(settings);
+    }
+
+    private long beginTestInternal(String settings) {
+        Battery b = readBattery(true);
+        synchronized (this) {
+            if (active != null) record(active, SystemClock.elapsedRealtime(), Process.getElapsedCpuTime(), b, 0, 0, "прерван");
+            Test t = new Test();
+            t.id = ++sequence;
+            t.settings = settings;
+            t.batteryStart = b;
+            t.batteryInvalid = !b.knownUnplugged || executor == null;
+            t.started = SystemClock.elapsedRealtime();
+            t.cpuStart = Process.getElapsedCpuTime();
+            active = t;
+            return t.id;
+        }
+    }
+
+    /** Call on first non-empty synthesized PCM chunk (before playback). */
+    public synchronized void firstPcm(long testId) {
+        if (active != null && active.id == testId && active.first < 0) {
+            active.first = SystemClock.elapsedRealtime();
+        }
+    }
+
+    /** Call immediately when synthesis ends. PCM frames are samples per channel, not bytes. */
+    public void finishTest(long testId, long pcmFrames, int sampleRate) {
+        finish(testId, pcmFrames, sampleRate, "завершён");
+    }
+
+    /** A fixed error code only. Unknown input becomes a generic error; no raw exception message. */
+    public void failTest(long testId, String safeReason) {
+        String result = "ошибка";
+        if ("cancelled".equalsIgnoreCase(safeReason) || "canceled".equalsIgnoreCase(safeReason)) result = "прерван";
+        else if ("timeout".equalsIgnoreCase(safeReason)) result = "тайм-аут";
+        else if ("busy".equalsIgnoreCase(safeReason)) result = "движок занят";
+        else if ("model".equalsIgnoreCase(safeReason)) result = "ошибка модели";
+        else if ("audio".equalsIgnoreCase(safeReason)) result = "ошибка аудио";
+        finish(testId, 0, 0, result);
+    }
+
+    private void finish(long id, long frames, int rate, String result) {
+        long end = SystemClock.elapsedRealtime(), cpu = Process.getElapsedCpuTime();
+        Battery b = readBattery(true);
+        synchronized (this) {
+            if (active == null || active.id != id) return;
+            record(active, end, cpu, b, frames, rate, result);
+            active = null;
+        }
+    }
+
+    private void record(Test t, long end, long cpu, Battery b, long frames, int rate, String status) {
+        long elapsed = Math.max(0, end - t.started);
+        double duration = rate > 0 && frames > 0 ? (double) frames / rate : Double.NaN;
+        double rtf = Double.isNaN(duration) ? Double.NaN : elapsed / 1000.0 / duration;
+        double avgCpu = processCpu(t.cpuStart, cpu, t.started, end);
+        String first = t.first >= t.started ? fmt("%.3f с", (t.first - t.started) / 1000.0) : "н/д";
+        String summary = "Тест #" + t.id + " — " + status
+                + "\n" + t.settings
+                + "\nДо первого PCM: " + first
+                + " | Генерация: " + fmt("%.3f с", elapsed / 1000.0)
+                + "\nPCM: " + (Double.isNaN(duration) ? "н/д" : fmt("%.3f с, %d Гц", duration, rate))
+                + " | RTF: " + (Double.isNaN(rtf) ? "н/д" : fmt("%.3f", rtf))
+                + "\nCPU процесса (сред.): " + cpuText(avgCpu)
+                + " | Пик выборок: " + cpuText(t.peakCpu)
+                + "\nПик PSS: " + memTextKiB(t.peakPssKiB)
+                + " | Пик t° батареи: " + temperatureText(t.peakBatteryTemp)
+                + " | Тепловой статус (макс.): " + thermalText(t.peakThermal)
+                + "\nБатарея всего телефона за тест (прибл.): " + batteryDelta(t, b);
+        while (recent.size() >= LIMIT) recent.removeFirst();
+        recent.addLast(summary);
+        persist();
+    }
+
+    private static String batteryDelta(Test t, Battery end) {
+        Battery start = t.batteryStart;
+        if (t.batteryInvalid || !start.knownUnplugged || !end.knownUnplugged) return "н/д (питание неизвестно или подключено)";
+        StringBuilder s = new StringBuilder();
+        if (start.energyNwh > 0 && end.energyNwh > 0 && start.energyNwh >= end.energyNwh)
+            s.append(fmt("%.3f мВт·ч", (start.energyNwh - end.energyNwh) / 1e6));
+        if (start.chargeUah > 0 && end.chargeUah > 0 && start.chargeUah >= end.chargeUah) {
+            if (s.length() > 0) s.append("; ");
+            s.append(fmt("%.3f мА·ч", (start.chargeUah - end.chargeUah) / 1000.0));
+        }
+        if (start.capacity >= 0 && end.capacity >= 0 && start.capacity >= end.capacity) {
+            if (s.length() > 0) s.append("; ");
+            s.append(start.capacity - end.capacity).append(" п.п.");
+        }
+        if (s.length() == 0) return "н/д (счётчики недоступны/нестабильны)";
+        return s + " (0 может означать шаг округления)";
+    }
+
+    private static String fmt(String format, Object... args) { return String.format(Locale.ROOT, format, args); }
+    private String cpuText(double percent) {
+        return Double.isNaN(percent) ? "н/д" : fmt("%.1f%% ядра / %.1f%% от %d лог. CPU", percent, percent / logicalCpus, logicalCpus);
+    }
+    private static String memTextKiB(long k) { return k < 0 ? "н/д" : fmt("%.1f МиБ", k / 1024.0); }
+    private static String tempStatusText(int t) { return t < 0 ? "н/д" : String.valueOf(t); }
+    private static String temperatureText(int t) { return t == Integer.MIN_VALUE ? "н/д" : fmt("%.1f °C", t / 10.0); }
+    private static String thermalText(int t) {
+        switch (t) {
+            case PowerManager.THERMAL_STATUS_NONE: return "0 (норма)";
+            case PowerManager.THERMAL_STATUS_LIGHT: return "1 (лёгкий)";
+            case PowerManager.THERMAL_STATUS_MODERATE: return "2 (умеренный)";
+            case PowerManager.THERMAL_STATUS_SEVERE: return "3 (сильный)";
+            case PowerManager.THERMAL_STATUS_CRITICAL: return "4 (критический)";
+            case PowerManager.THERMAL_STATUS_EMERGENCY: return "5 (аварийный)";
+            case PowerManager.THERMAL_STATUS_SHUTDOWN: return "6 (выключение)";
+            default: return tempStatusText(t);
+        }
+    }
+
+    /** A local, human-readable snapshot. CPU is only this process, not all phone activity. */
+    public synchronized String currentStats() { return currentStats(true); }
+
+    private String currentStats(boolean includeLast) {
+        Sample s = latest;
+        StringBuilder out = new StringBuilder("Текущая диагностика\n");
+        if (s == null) out.append("Ожидание первой выборки…\n");
+        else {
+            if (executor == null) out.append("Последняя выборка (мониторинг остановлен)\n");
+            out.append("CPU процесса: ").append(cpuText(s.cpu)).append('\n');
+            out.append("RAM процесса (PSS): ").append(memTextKiB(s.pssKiB)).append('\n');
+            out.append("RAM системы (доступно / всего): ")
+                    .append(memTextKiB(s.availableBytes < 0 ? -1 : s.availableBytes / 1024)).append(" / ")
+                    .append(memTextKiB(s.totalBytes < 0 ? -1 : s.totalBytes / 1024)).append('\n');
+            out.append("Температура батареи: ").append(temperatureText(s.batteryTemp)).append('\n');
+            out.append("Тепловой статус Android: ").append(thermalText(s.thermal)).append('\n');
+            out.append("GPU: н/д (нет надёжного счётчика для приложения)\n");
+        }
+        if (active != null) {
+            out.append("\nТест #").append(active.id).append(" выполняется: ")
+                    .append(fmt("%.3f с", (SystemClock.elapsedRealtime() - active.started) / 1000.0)).append('\n');
+            out.append(active.settings).append('\n');
+            out.append("До первого PCM: ").append(active.first < 0 ? "ожидание…" : fmt("%.3f с", (active.first - active.started) / 1000.0)).append('\n');
+        }
+        if (includeLast && !recent.isEmpty()) out.append('\n').append(recent.peekLast());
+        return out.toString();
+    }
+
+    /** Export only text-free measurements, in chronological order, bounded to LIMIT tests. */
+    public synchronized String exportText() {
+        StringBuilder s = new StringBuilder("BlueTTS — локальная диагностика\n");
+        s.append("CPU: доля одного ядра, может превышать 100%; также относительно доступных логических процессоров.\n");
+        s.append("RTF = время генерации / длительность PCM; RTF < 1 быстрее реального времени.\n");
+        s.append("Батарея: приблизительный расход всего телефона, не только приложения.\n");
+        s.append("Хранятся последние ").append(LIMIT).append(" локальных тестов, без исходного текста.\n\n");
+        for (String line : recent) s.append(line).append("\n\n");
+        return s.append(currentStats(false)).toString();
+    }
+}
