@@ -1,6 +1,6 @@
 # Linux x86_64 local test build (no Google Play publishing)
 
-Requirements: JRE 21 including keytool, curl, unzip, zip, GNU binutils (readelf), C compiler and basic standard C build utilities, around 10–15GB temporary disk space. Linux x86_64 only; Windows users can use WSL2. If present, use the bundled prepared CPU engine source and Cargo.lock. It is not necessary to download model weights to package the APK.
+Requirements: JRE 21 including keytool, curl, unzip, zip, GNU binutils (readelf), C compiler and basic standard C build utilities, around 10–15GB temporary disk space. Linux x86_64 only; Windows users can use WSL2. If present, use the bundled prepared engine source (default CPU, experimental Android NNAPI) and Cargo.lock. It is not necessary to download model weights to package the APK.
 
 1. `./bootstrap.sh` downloads pinned public Android SDK build tools/platform, ECJ and ONNX Runtime AAR, Android NDK, and Rust 1.97.1 to the sibling tools folder. SHA256s reflect the exact build archives; no existing tools or model blobs are embedded in the project archive.
 2. `./build-native.sh` builds the genuine ARM64 Rust JNI library; it must export the Engine JNI functions used by Java.

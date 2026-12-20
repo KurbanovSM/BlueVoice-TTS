@@ -2,10 +2,10 @@ package ru.luna.bluetts;
 import android.content.*;import android.media.AudioFormat;import android.speech.tts.*;
 import java.util.*;import java.util.concurrent.atomic.AtomicLong;
 public final class BlueService extends TextToSpeechService{
- private ModelStore store;private SpeechHost host;private final AtomicLong stopEpoch=new AtomicLong();
+ private ModelStore store;private SpeechHost host;private Diagnostics diagnostics;private final AtomicLong stopEpoch=new AtomicLong();
  private static final Locale RU=new Locale("ru","RU");
- @Override public void onCreate(){super.onCreate();store=new ModelStore(this);host=SpeechHost.get(this);}
- private SharedPreferences prefs(){return getSharedPreferences("blue_settings",MODE_PRIVATE);}
+ @Override public void onCreate(){super.onCreate();store=new ModelStore(this);host=SpeechHost.get(this);diagnostics=Diagnostics.get(this);}
+ private SharedPreferences prefs(){return getSharedPreferences(MainActivity.SETTINGS,MODE_PRIVATE);}
  private String defaultVoice(){String v=prefs().getString("voice","shira");return SpeechHost.validVoice(v)?v:"shira";}
  @Override protected String[] onGetLanguage(){return new String[]{"rus","RUS",""};}
  @Override protected int onIsLanguageAvailable(String lang,String country,String variant){
@@ -21,7 +21,7 @@ public final class BlueService extends TextToSpeechService{
  @Override public int onLoadVoice(String voice){return onIsValidVoiceName(voice);}
  @Override protected void onStop(){stopEpoch.incrementAndGet();}
  @Override protected void onSynthesizeText(SynthesisRequest req,SynthesisCallback cb){
-   final long epoch=stopEpoch.get();
+   final long epoch=stopEpoch.get();long test=-1;boolean monitoring=false;
    try {
    if(!store.isReady()){cb.error(TextToSpeech.ERROR_NOT_INSTALLED_YET);return;}
    String lang=req.getLanguage();
@@ -35,12 +35,22 @@ public final class BlueService extends TextToSpeechService{
     float speed=Math.max(.8f,Math.min(1.2f,prefs().getFloat("speed",1f)*req.getSpeechRate()/100f));
     int q=Math.max(5,Math.min(16,prefs().getInt("steps",8)));int max=cb.getMaxBufferSize()&~1;
     if(max<2){cb.error(TextToSpeech.ERROR_OUTPUT);return;}
-    boolean ok=host.speak(seq.toString(),voice,q,speed,threads,()->stopEpoch.get()!=epoch,pcm->{
-      if(stopEpoch.get()!=epoch)return false;byte[] bytes=new byte[Math.min(max,Math.max(2,Math.min(pcm.length,16384)*2))];
+    boolean accelerator=android.os.Build.VERSION.SDK_INT>=29&&prefs().getBoolean(MainActivity.ACCELERATOR,false);
+    diagnostics.start();monitoring=true;
+    final long id=diagnostics.beginTest(false,true,voice,q,speed,threads,accelerator);test=id;
+    final long[] frames={0};
+    boolean ok=host.speak(seq.toString(),voice,q,speed,threads,accelerator,()->stopEpoch.get()!=epoch,r->diagnostics.provider(id,r),pcm->{
+      if(stopEpoch.get()!=epoch)return false;
+      if(pcm==null||pcm.length==0)return true;
+      if(frames[0]==0)diagnostics.firstPcm(id);
+      byte[] bytes=new byte[Math.min(max,Math.max(2,Math.min(pcm.length,16384)*2))];
       for(int i=0;i<pcm.length;){if(stopEpoch.get()!=epoch)return false;int n=Math.min(pcm.length-i,bytes.length/2);
        for(int j=0;j<n;j++){int val=pcm[i+j];bytes[2*j]=(byte)val;bytes[2*j+1]=(byte)(val>>8);}
-       if(cb.audioAvailable(bytes,0,n*2)!=TextToSpeech.SUCCESS)return false;i+=n;}return true;});
-    if(!ok&&epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);
-   }catch(Exception|LinkageError ex){if(epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);}finally{cb.done();}
+       if(cb.audioAvailable(bytes,0,n*2)!=TextToSpeech.SUCCESS)return false;i+=n;frames[0]+=n;}return true;});
+    if(ok&&frames[0]>0&&epoch==stopEpoch.get())diagnostics.finishTest(id,frames[0],44100);
+    else {diagnostics.failTest(id,epoch!=stopEpoch.get()?"cancelled":frames[0]>0?"audio":"busy");if(epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);}
+    test=-1;
+   }catch(Exception|LinkageError ex){if(test>=0)diagnostics.failTest(test,epoch==stopEpoch.get()?"model":"cancelled");if(epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);}
+   finally{if(monitoring)diagnostics.stop();cb.done();}
  }
 }

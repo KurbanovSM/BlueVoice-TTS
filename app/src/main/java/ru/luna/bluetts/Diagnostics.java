@@ -15,6 +15,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 
 import java.util.ArrayDeque;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -23,6 +24,10 @@ import java.util.concurrent.TimeUnit;
 /** Foreground-only local diagnostics. No user text, generated audio, or device identifiers retained. */
 public final class Diagnostics implements AutoCloseable {
     private static final int LIMIT = 24;
+    private static volatile Diagnostics singleton;
+    public static Diagnostics get(Context context) {
+        Diagnostics d=singleton;if(d==null)synchronized(Diagnostics.class){if(singleton==null)singleton=new Diagnostics(context.getApplicationContext());d=singleton;}return d;
+    }
     private final Context context;
     private final ActivityManager activityManager;
     private final BatteryManager batteryManager;
@@ -34,7 +39,8 @@ public final class Diagnostics implements AutoCloseable {
     private volatile Sample latest;
     private long samplerEpoch;
     private long sequence;
-    private Test active;
+    private final LinkedHashMap<Long,Test> active = new LinkedHashMap<>();
+    private int samplerUsers;
 
     public Diagnostics(Context context) {
         this.context = context.getApplicationContext();
@@ -54,7 +60,7 @@ public final class Diagnostics implements AutoCloseable {
                 JSONArray entries = new JSONArray(raw);
                 for (int n = Math.max(0, entries.length() - LIMIT); n < entries.length(); n++) {
                     String e = entries.optString(n, "");
-                    if (e.startsWith("Тест #") && e.length() <= 2048) recent.addLast(e);
+                    if (e.startsWith("Тест #") && e.length() <= 4096) recent.addLast(e);
                 }
             }
         } catch (JSONException | RuntimeException ignored) { }
@@ -70,6 +76,7 @@ public final class Diagnostics implements AutoCloseable {
     }
 
     public synchronized void start() {
+        samplerUsers++;
         if (executor != null) return;
         latest = null;
         final long epoch = ++samplerEpoch;
@@ -82,13 +89,15 @@ public final class Diagnostics implements AutoCloseable {
     }
 
     public synchronized void stop() {
+        if(samplerUsers>0)samplerUsers--;
+        if(samplerUsers>0)return;
         ++samplerEpoch;
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
         }
         // Cannot establish uninterrupted battery measurements while not foreground.
-        if (active != null) active.batteryInvalid = true;
+        for(Test t:active.values())t.batteryInvalid=true;
     }
 
     public void close() { stop(); }
@@ -171,13 +180,13 @@ public final class Diagnostics implements AutoCloseable {
             Sample prev = latest;
             if (prev != null) s.cpu = processCpu(prev.cpuMs, s.cpuMs, prev.time, s.time);
             latest = s;
-            if (active != null && s.time >= active.started) {
-                if (!s.unplugged) active.batteryInvalid = true;
-                active.peakPssKiB = Math.max(active.peakPssKiB, s.pssKiB);
-                active.peakCpu = Double.isNaN(active.peakCpu) ? s.cpu :
-                        Double.isNaN(s.cpu) ? active.peakCpu : Math.max(active.peakCpu, s.cpu);
-                active.peakBatteryTemp = Math.max(active.peakBatteryTemp, s.batteryTemp);
-                active.peakThermal = Math.max(active.peakThermal, s.thermal);
+            for(Test t:active.values()) if (s.time >= t.started) {
+                if (!s.unplugged) t.batteryInvalid = true;
+                t.peakPssKiB = Math.max(t.peakPssKiB, s.pssKiB);
+                t.peakCpu = Double.isNaN(t.peakCpu) ? s.cpu :
+                        Double.isNaN(s.cpu) ? t.peakCpu : Math.max(t.peakCpu, s.cpu);
+                t.peakBatteryTemp = Math.max(t.peakBatteryTemp, s.batteryTemp);
+                t.peakThermal = Math.max(t.peakThermal, s.thermal);
             }
         }
     }
@@ -190,6 +199,7 @@ public final class Diagnostics implements AutoCloseable {
     private static final class Test {
         long id;
         String settings = "Параметры: н/д";
+        SpeechHost.RunReport provider = new SpeechHost.RunReport(false,"UNKNOWN","not_run","");
         long started;
         long cpuStart;
         long first = -1;
@@ -201,46 +211,54 @@ public final class Diagnostics implements AutoCloseable {
         int peakThermal = -1;
     }
 
-    /** Start immediately before synthesis. A previous unfinished test is recorded as cancelled. */
+    /** Start immediately before synthesis, assigning an independent run ID. */
     public long beginTest(String label) {
         // Do not store even caller-provided labels: caller might accidentally pass user text.
-        return beginTestInternal("Параметры: н/д");
+        return beginTestInternal("Параметры: н/д",false);
     }
 
     /** Diagnostics configuration from a restricted vocabulary; never store user text. */
     public long beginTest(boolean silentBenchmark, String voiceId, int steps, float speed, int threads) {
+        return beginTest(silentBenchmark,false,voiceId,steps,speed,threads,false);
+    }
+    public long beginTest(boolean silentBenchmark,boolean system, String voiceId,int steps,float speed,int threads,boolean accelerator) {
         String voice = "н/д";
         String[] stock = {"shira", "maya", "lily", "emma", "sara", "noa", "tamar", "yael", "adam", "ariel", "daniel", "david", "ethan", "jonathan", "michael"};
         for (String v : stock) if (v.equalsIgnoreCase(voiceId)) { voice = v; break; }
-        String settings = "Режим: " + (silentBenchmark ? "тихий тест" : "прослушивание")
+        String settings = "Режим: " + (system?"системный TTS":silentBenchmark ? "тихий тест" : "прослушивание")
                 + " | Голос: " + voice
                 + " | Шаги: " + (steps >= 5 && steps <= 16 ? String.valueOf(steps) : "н/д")
                 + " | Скорость: " + (speed >= 0.8f && speed <= 1.2f ? fmt("%.2f×", speed) : "н/д")
                 + " | Потоки: " + (threads >= 1 && threads <= 8 ? String.valueOf(threads) : "н/д");
-        return beginTestInternal(settings);
+        return beginTestInternal(settings,accelerator);
     }
 
-    private long beginTestInternal(String settings) {
+    private long beginTestInternal(String settings,boolean accelerator) {
         Battery b = readBattery(true);
         synchronized (this) {
-            if (active != null) record(active, SystemClock.elapsedRealtime(), Process.getElapsedCpuTime(), b, 0, 0, "прерван");
+            if(active.size()>=8) { Test oldest=active.values().iterator().next(); active.remove(oldest.id);record(oldest,SystemClock.elapsedRealtime(),Process.getElapsedCpuTime(),b,0,0,"прерван"); }
             Test t = new Test();
+            t.provider=new SpeechHost.RunReport(accelerator,"UNKNOWN","not_run","");
             t.id = ++sequence;
             t.settings = settings;
             t.batteryStart = b;
             t.batteryInvalid = !b.knownUnplugged || executor == null;
             t.started = SystemClock.elapsedRealtime();
             t.cpuStart = Process.getElapsedCpuTime();
-            active = t;
+            active.put(t.id,t);
             return t.id;
         }
     }
 
     /** Call on first non-empty synthesized PCM chunk (before playback). */
     public synchronized void firstPcm(long testId) {
-        if (active != null && active.id == testId && active.first < 0) {
-            active.first = SystemClock.elapsedRealtime();
-        }
+        Test t=active.get(testId);
+        if (t!=null && t.first<0) t.first=SystemClock.elapsedRealtime();
+    }
+
+    /** Only validated provider metadata, associated with exactly this run. */
+    public synchronized void provider(long testId,SpeechHost.RunReport report) {
+        Test t=active.get(testId);if(t!=null&&report!=null)t.provider=report;
     }
 
     /** Call immediately when synthesis ends. PCM frames are samples per channel, not bytes. */
@@ -263,9 +281,8 @@ public final class Diagnostics implements AutoCloseable {
         long end = SystemClock.elapsedRealtime(), cpu = Process.getElapsedCpuTime();
         Battery b = readBattery(true);
         synchronized (this) {
-            if (active == null || active.id != id) return;
-            record(active, end, cpu, b, frames, rate, result);
-            active = null;
+            Test t=active.remove(id);if(t==null)return;
+            record(t, end, cpu, b, frames, rate, result);
         }
     }
 
@@ -276,7 +293,8 @@ public final class Diagnostics implements AutoCloseable {
         double avgCpu = processCpu(t.cpuStart, cpu, t.started, end);
         String first = t.first >= t.started ? fmt("%.3f с", (t.first - t.started) / 1000.0) : "н/д";
         String summary = "Тест #" + t.id + " — " + status
-                + "\n" + t.settings
+                + "\n" + t.settings + "\n" + t.provider.summary()
+                + (t.provider.details.isEmpty()?"":"\nГрафы: "+t.provider.details)
                 + "\nДо первого PCM: " + first
                 + " | Генерация: " + fmt("%.3f с", elapsed / 1000.0)
                 + "\nPCM: " + (Double.isNaN(duration) ? "н/д" : fmt("%.3f с, %d Гц", duration, rate))
@@ -348,11 +366,11 @@ public final class Diagnostics implements AutoCloseable {
             out.append("Тепловой статус Android: ").append(thermalText(s.thermal)).append('\n');
             out.append("GPU: н/д (нет надёжного счётчика для приложения)\n");
         }
-        if (active != null) {
-            out.append("\nТест #").append(active.id).append(" выполняется: ")
-                    .append(fmt("%.3f с", (SystemClock.elapsedRealtime() - active.started) / 1000.0)).append('\n');
-            out.append(active.settings).append('\n');
-            out.append("До первого PCM: ").append(active.first < 0 ? "ожидание…" : fmt("%.3f с", (active.first - active.started) / 1000.0)).append('\n');
+        for(Test t:active.values()) {
+            out.append("\nТест #").append(t.id).append(" выполняется: ")
+                    .append(fmt("%.3f с", (SystemClock.elapsedRealtime() - t.started) / 1000.0)).append('\n');
+            out.append(t.settings).append('\n').append(t.provider.summary()).append('\n');
+            out.append("До первого PCM: ").append(t.first < 0 ? "ожидание…" : fmt("%.3f с", (t.first - t.started) / 1000.0)).append('\n');
         }
         if (includeLast && !recent.isEmpty()) out.append('\n').append(recent.peekLast());
         return out.toString();
@@ -363,6 +381,7 @@ public final class Diagnostics implements AutoCloseable {
         StringBuilder s = new StringBuilder("BlueTTS — локальная диагностика\n");
         s.append("CPU: доля одного ядра, может превышать 100%; также относительно доступных логических процессоров.\n");
         s.append("RTF = время генерации / длительность PCM; RTF < 1 быстрее реального времени.\n");
+        s.append("NNAPI — экспериментальный драйвер Android; отметка не определяет конкретный GPU/NPU. Профиль относится к загруженным графам; при повторном синтезе может использоваться профиль первого запуска.\n");
         s.append("Батарея: приблизительный расход всего телефона, не только приложения.\n");
         s.append("Хранятся последние ").append(LIMIT).append(" локальных тестов, без исходного текста.\n\n");
         for (String line : recent) s.append(line).append("\n\n");

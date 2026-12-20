@@ -1,7 +1,7 @@
 use std::{path::PathBuf, panic::{catch_unwind, AssertUnwindSafe}, sync::Mutex};
 use anyhow::{bail, Context, Result};
 use blue_rs::{BlueTts, SynthesisOptions, VoiceStyle, PrecisionSetting, phonemize::{Language, Phonemizer}};
-use jni::{JNIEnv, objects::{JClass,JObject,JString,JValue}, sys::{jboolean,jfloat,jint,jlong,JNI_FALSE,JNI_TRUE}};
+use jni::{JNIEnv, objects::{JClass,JObject,JString,JValue}, sys::{jboolean,jfloat,jint,jlong,jstring,JNI_FALSE,JNI_TRUE}};
 
 struct State { model: BlueTts, frontend: Phonemizer, root: PathBuf }
 static LOAD_LOCK: Mutex<()> = Mutex::new(());
@@ -10,11 +10,12 @@ fn report(env: &mut JNIEnv, error: impl std::fmt::Display) {
         let _ = env.throw_new("java/lang/IllegalStateException", format!("BlueV3: {error}"));
     }
 }
-fn load(root: String, threads: jint) -> Result<State> {
+fn load(root: String, threads: jint, accelerator:bool) -> Result<State> {
     if !(1..=8).contains(&threads) { bail!("threads must be 1–8"); }
     let _guard = LOAD_LOCK.lock().map_err(|_| anyhow::anyhow!("engine loading mutex poisoned"))?;
     let _ = ort::init_from("libonnxruntime.so")?.with_name("BlueV3 Android").commit();
     blue_rs::set_android_threads(threads as usize);
+    blue_rs::set_android_accelerator(accelerator);
     let root = PathBuf::from(root);
     let model = BlueTts::from_dir_with_precision(&root, PrecisionSetting::Int8)?;
     if model.model() != Some(blue_rs::RELEASE_MODEL) { bail!("expected model {}", blue_rs::RELEASE_MODEL); }
@@ -23,8 +24,8 @@ fn load(root: String, threads: jint) -> Result<State> {
     Ok(State { model, frontend, root })
 }
 #[no_mangle]
-pub extern "system" fn Java_ru_luna_bluetts_Engine_nativeLoad(mut env: JNIEnv, _: JClass, root: JString, threads: jint) -> jlong {
-    match catch_unwind(AssertUnwindSafe(|| -> Result<State> { load(env.get_string(&root)?.into(), threads) })) {
+pub extern "system" fn Java_ru_luna_bluetts_Engine_nativeLoad(mut env: JNIEnv, _: JClass, root: JString, threads: jint, accelerator:jboolean) -> jlong {
+    match catch_unwind(AssertUnwindSafe(|| -> Result<State> { load(env.get_string(&root)?.into(), threads,accelerator==JNI_TRUE) })) {
         Ok(Ok(state)) => Box::into_raw(Box::new(state)) as jlong,
         Ok(Err(err)) => { report(&mut env, format!("{err:#}")); 0 },
         Err(_) => { report(&mut env, "native panic while loading model"); 0 }
@@ -60,6 +61,20 @@ pub extern "system" fn Java_ru_luna_bluetts_Engine_nativeSynth(mut env: JNIEnv, 
         Ok(Ok(false)) => JNI_FALSE,
         Ok(Err(err)) => { report(&mut env, format!("{err:#}")); JNI_FALSE },
         Err(_) => { report(&mut env, "native panic while synthesizing"); JNI_FALSE }
+    }
+}
+#[no_mangle]
+pub extern "system" fn Java_ru_luna_bluetts_Engine_nativeReport(mut env:JNIEnv,_:JClass,handle:jlong,field:jint)->jstring {
+    match catch_unwind(AssertUnwindSafe(||->Result<jstring>{
+        if handle==0{bail!("closed engine");}
+        let state=unsafe{&*(handle as *const State)};
+        let (provider,reason,details)=state.model.accelerator_report();
+        let value=match field{0=>provider,1=>reason,2=>details,_=>bail!("invalid report field")};
+        Ok(env.new_string(value)?.into_raw())
+    })){
+        Ok(Ok(value))=>value,
+        Ok(Err(err))=>{report(&mut env,format!("{err:#}"));std::ptr::null_mut()},
+        Err(_)=>{report(&mut env,"native panic while reporting provider");std::ptr::null_mut()}
     }
 }
 #[no_mangle]

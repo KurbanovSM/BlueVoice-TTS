@@ -23,6 +23,9 @@ macro_rules! regex {
 pub mod bot;
 mod chunking;
 pub mod handling;
+mod graph_session;
+use graph_session::GraphSession;
+pub use graph_session::configure as set_android_accelerator;
 pub mod hebrew_numbers;
 mod ipa;
 pub mod numpy_rng;
@@ -138,12 +141,12 @@ impl VoiceStyle {
 }
 
 pub struct BlueTts {
-    dp: Session,
-    text_encoder: Session,
-    vector_estimator: Session,
+    dp: GraphSession,
+    text_encoder: GraphSession,
+    vector_estimator: GraphSession,
     /// Which vector estimator graph `vector_estimator` is.
     precision: Precision,
-    vocoder: Session,
+    vocoder: GraphSession,
     tokenizer: Tokenizer,
     geometry: ModelGeometry,
     release: ReleasePoint,
@@ -231,8 +234,8 @@ impl PrecisionSetting {
 /// Open the vector estimator ONNX Runtime runs: the int8 graph when
 /// `precision` asks for it and the bundle has it, else float32. A missing or
 /// unloadable int8 graph is a warning, not an error.
-fn load_vector_estimator(dir: &Path, precision: Precision) -> Result<(Session, Precision)> {
-    let check = |session: Session, path: &Path| -> Result<Session> {
+fn load_vector_estimator(dir: &Path, precision: Precision) -> Result<(GraphSession, Precision)> {
+    let check = |session: GraphSession, path: &Path| -> Result<GraphSession> {
         if !session.inputs().iter().any(|input| input.name() == "cfg_scale") {
             bail!("{} is not a BlueV3 vector estimator: it has no `cfg_scale` input", path.display());
         }
@@ -241,7 +244,7 @@ fn load_vector_estimator(dir: &Path, precision: Precision) -> Result<(Session, P
     if precision == Precision::Int8 {
         let path = dir.join(INT8_VECTOR_ESTIMATOR);
         if path.is_file() {
-            match load_session(&path).and_then(|session| check(session, &path)) {
+            match load_graph(&path).and_then(|session| check(session, &path)) {
                 Ok(session) => return Ok((session, Precision::Int8)),
                 Err(err) => eprintln!("BlueV3 vector estimator: the int8 graph did not load, using float32: {err:#}"),
             }
@@ -250,7 +253,7 @@ fn load_vector_estimator(dir: &Path, precision: Precision) -> Result<(Session, P
         }
     }
     let path = dir.join(FP32_VECTOR_ESTIMATOR);
-    Ok((check(load_session(&path)?, &path)?, Precision::Fp32))
+    Ok((check(load_graph(&path)?, &path)?, Precision::Fp32))
 }
 
 /// Whether to open the GPU flow engine, from `MAMBOTTS_VE_BACKEND`: `ort`
@@ -371,7 +374,7 @@ impl BlueTts {
             precision.as_str(),
             ort_threads()
         );
-        let vocoder = load_session(dir.join("vocoder.onnx"))?;
+        let vocoder = load_graph(dir.join("vocoder.onnx"))?;
         let vocoder_input = vocoder
             .inputs()
             .first()
@@ -379,8 +382,8 @@ impl BlueTts {
             .unwrap_or_else(|| "latent".to_owned());
         let (geometry, release, model) = load_config(dir.join("tts.json"))?;
         Ok(Self {
-            dp: load_session(dir.join("duration_predictor_style.onnx"))?,
-            text_encoder: load_session(dir.join("text_encoder.onnx"))?,
+            dp: load_graph(dir.join("duration_predictor_style.onnx"))?,
+            text_encoder: load_graph(dir.join("text_encoder.onnx"))?,
             vector_estimator,
             precision,
             vocoder,
@@ -393,6 +396,9 @@ impl BlueTts {
         })
     }
 
+    pub fn accelerator_report(&self) -> (String,String,String) {
+        graph_session::report([("duration",&self.dp),("text_encoder",&self.text_encoder),("vector_estimator",&self.vector_estimator),("vocoder",&self.vocoder)])
+    }
     pub fn sample_rate(&self) -> u32 {
         self.geometry.sample_rate as u32
     }
@@ -680,13 +686,12 @@ impl BlueTts {
         // Scoped so the session outputs, which borrow self, are released
         // before the vocoder call needs self again.
         let raw_duration = {
-            let dur = self.dp.run(ort::inputs! {
+            let dur = self.dp.run_owned(ort::inputs! {
                 "text_ids" => Tensor::from_array(text_ids.clone())?,
                 "style_dp" => Tensor::from_array(style.dp.clone())?,
                 "text_mask" => Tensor::from_array(text_mask.clone())?,
-            })?;
-            output_vec_f32(&dur[0])?
-                .first()
+            },output_vec_f32)?;
+            dur.first()
                 .copied()
                 .context("duration output was empty")?
         };
@@ -697,12 +702,11 @@ impl BlueTts {
         let duration = chunk_duration(raw_duration, opts.speed, style.speed_scale(), &opts.lang);
 
         let text_emb = {
-            let out = self.text_encoder.run(ort::inputs! {
+            self.text_encoder.run_owned(ort::inputs! {
                 "text_ids" => Tensor::from_array(text_ids)?,
                 "style_ttl" => Tensor::from_array(style.ttl.clone())?,
                 "text_mask" => Tensor::from_array(text_mask.clone())?,
-            })?;
-            output_array3(&out[0])?
+            },output_array3)?
         };
 
         let requested_samples = requested_sample_count(duration, self.geometry.sample_rate);
@@ -716,7 +720,7 @@ impl BlueTts {
         // One Euler step a run, with both guidance branches inside the graph.
         for step in 0..opts.total_step {
             let current_step = Array1::from_vec(vec![step as f32]);
-            let out = self.vector_estimator.run(ort::inputs! {
+            xt = self.vector_estimator.run_owned(ort::inputs! {
                 "noisy_latent" => Tensor::from_array(xt)?,
                 "text_emb" => Tensor::from_array(text_emb.clone())?,
                 "style_ttl" => Tensor::from_array(style.ttl.clone())?,
@@ -725,16 +729,14 @@ impl BlueTts {
                 "current_step" => Tensor::from_array(current_step)?,
                 "total_step" => Tensor::from_array(total_step.clone())?,
                 "cfg_scale" => Tensor::from_array(cfg_scale.clone())?,
-            })?;
-            xt = output_array3(&out[0])?;
+            },output_array3)?;
         }
 
         // The vocoder takes the normalised flow output as it is.
         let vocoder_input = self.vocoder_input.clone();
-        let wav = self.vocoder.run(ort::inputs! {
+        let wav = self.vocoder.run_owned(ort::inputs! {
             vocoder_input.as_str() => Tensor::from_array(xt)?,
-        })?;
-        let wav = output_array3(&wav[0])?;
+        },output_array3)?;
         // The full decoded length of the chunk: the release trims no edge.
         let mut samples: Vec<f32> = wav.iter().copied().collect();
         limit_peak(&mut samples, self.release.peak_limit);
@@ -901,6 +903,8 @@ fn threads_for(setting: Option<&str>, cpus: Option<usize>) -> usize {
         .filter(|n| *n > 0)
         .unwrap_or_else(|| cpus.unwrap_or(MAX_DEFAULT_THREADS).clamp(1, MAX_DEFAULT_THREADS))
 }
+
+fn load_graph(path: impl AsRef<Path>) -> Result<GraphSession> { GraphSession::open(path,ort_threads()) }
 
 fn load_session(path: impl AsRef<Path>) -> Result<Session> {
     let path = path.as_ref();

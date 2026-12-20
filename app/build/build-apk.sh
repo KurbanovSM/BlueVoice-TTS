@@ -11,7 +11,7 @@ native="${NATIVE_LIB:-$app/engine/target/aarch64-linux-android/release/libblue_a
 test -s "$native" || { echo "Native library missing: $native" >&2; exit 1; }
 test -s "$tools/ort/jni/arm64-v8a/libonnxruntime.so"
 readelf -h "$native" | grep 'Machine:.*AArch64' >/dev/null
-for export_name in nativeLoad nativeSynth nativeRelease; do
+for export_name in nativeLoad nativeSynth nativeReport nativeRelease; do
   readelf -Ws "$native" | grep "Java_ru_luna_bluetts_Engine_${export_name}$" >/dev/null
 done
 # Android 15/16 devices may require 16 KiB ELF load segments, not only ZIP alignment.

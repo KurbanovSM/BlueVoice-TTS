@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -33,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Standalone native controls, with no model or audio work on the UI thread. */
 public final class MainActivity extends Activity {
     public static final String SETTINGS = "blue_settings";
+    public static final String ACCELERATOR = "experimental_nnapi";
     private static final String[] VOICES = {"Maya", "Noa", "Lily", "Tamar", "Shira", "Yael", "Emma", "Sara", "Adam", "Daniel", "David", "Jonathan", "Ethan", "Michael", "Ariel"};
     private static final String SAMPLE = "Привет! Сегодня замечательный день. Давай прогуляемся по городу, а потом выпьем чаю. Как тебе такая идея?";
     private static final int EXPORT_REQUEST = 707;
@@ -52,6 +54,7 @@ public final class MainActivity extends Activity {
     private Spinner voice;
     private EditText input;
     private SeekBar quality, speed, cpu;
+    private CheckBox accelerator;
     private final Object audioLock=new Object();
     private volatile AudioTrack track;
     private volatile boolean destroyed;
@@ -70,7 +73,7 @@ public final class MainActivity extends Activity {
         prefs = getSharedPreferences(SETTINGS, MODE_PRIVATE);
         model = new ModelStore(getApplicationContext());
         speech = SpeechHost.get(getApplicationContext());
-        diagnostics = new Diagnostics(getApplicationContext());
+        diagnostics = Diagnostics.get(getApplicationContext());
         scroll = new ScrollView(this); scroll.setFillViewport(true);
         scroll.setBackgroundColor(0xfff5f7fb);
         scroll.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -128,7 +131,12 @@ public final class MainActivity extends Activity {
         qualityLabel = label(home, "", 17); quality = slider(home, 11, prefs.getInt("steps", 8)-5, this::settingsChanged);
         speedLabel = label(home, "", 17); speed = slider(home, 40, Math.round(prefs.getFloat("speed", 1f)*100)-80, this::settingsChanged);
         cpuLabel = label(home, "", 17); cpu = slider(home, 9, prefs.getInt("cpu_percent", 50)/10-1, this::settingsChanged);
-        label(home, "CPU: ограничение по числу потоков, а не строгий процент загрузки. GPU/NPU не используются.", 13);
+        label(home, "CPU: ограничение по числу потоков, а не строгий процент загрузки.", 13);
+        accelerator=new CheckBox(this);accelerator.setText("Эксперимент: ускорение через Android NNAPI");
+        accelerator.setChecked(prefs.getBoolean(ACCELERATOR,false)); home.addView(accelerator);
+        accelerator.setEnabled(android.os.Build.VERSION.SDK_INT>=29);
+        accelerator.setOnCheckedChangeListener((button,checked)->prefs.edit().putBoolean(ACCELERATOR,checked).apply());
+        label(home,"По умолчанию CPU. NNAPI может задействовать драйвер NPU/GPU, но конкретный чип не определяется. При неподдерживаемых операциях остаётся CPU. Результат см. в диагностике.",13);
         updateSettings();
         label(home, "Текст для озвучивания", 18);
         input = new EditText(this);
@@ -171,7 +179,7 @@ public final class MainActivity extends Activity {
         boolean ready=model.isReady(); boolean downloading=DownloadService.snapshot().active(); boolean occupied=busy||downloading;
         download.setEnabled(!occupied && !ready); speak.setEnabled(!occupied && ready); unload.setEnabled(!occupied && ready);
         test.setEnabled(!occupied && ready); stop.setEnabled(occupied);
-        voice.setEnabled(!occupied); quality.setEnabled(!occupied); speed.setEnabled(!occupied); cpu.setEnabled(!occupied); input.setEnabled(!occupied);
+        voice.setEnabled(!occupied); quality.setEnabled(!occupied); speed.setEnabled(!occupied); cpu.setEnabled(!occupied); accelerator.setEnabled(!occupied&&android.os.Build.VERSION.SDK_INT>=29); input.setEnabled(!occupied);
     }
     private void refreshModel() {
         if(DownloadService.snapshot().active())return;
@@ -285,14 +293,16 @@ public final class MainActivity extends Activity {
         final String selected=voice.getSelectedItem().toString().toLowerCase(Locale.ROOT);
         final int n=quality.getProgress()+5, th=threadsForPercent((cpu.getProgress()+1)*10);
         final float pace=(speed.getProgress()+80)/100f;
+        final boolean useAccelerator=accelerator.isChecked()&&android.os.Build.VERSION.SDK_INT>=29;
         worker.execute(() -> {
-            long id=diagnostics.beginTest(sample,selected,n,pace,th);
+            long id=diagnostics.beginTest(sample,false,selected,n,pace,th,useAccelerator);
+            final SpeechHost.RunReport[] runReport={new SpeechHost.RunReport(useAccelerator,"UNKNOWN","not_run","")};
             final long[] frames={0}; final boolean[] started={false};
             AudioTrack a=null; String result="Синтез завершён";
             try {
                 if (cancelled.get()) throw new InterruptedException();
                 if(!sample) {a=newTrack(); synchronized(audioLock){track=a;}} final AudioTrack p=a;
-                boolean ok=speech.speak(text,selected,n,pace,th,()->cancelled.get()||destroyed,pcm -> {
+                boolean ok=speech.speak(text,selected,n,pace,th,useAccelerator,()->cancelled.get()||destroyed,r->{runReport[0]=r;diagnostics.provider(id,r);},pcm -> {
                     if(cancelled.get()||destroyed) return false;
                     if(pcm==null||pcm.length==0)return true;
                     int offset=0;
@@ -317,12 +327,12 @@ public final class MainActivity extends Activity {
                     }
                 }
             } catch (InterruptedException e) { diagnostics.failTest(id,"cancelled"); result="Остановлено"; }
-            catch (Exception | LinkageError e) { diagnostics.failTest(id,cancelled.get()?"cancelled":"audio"); result=cancelled.get()?"Остановлено":"Ошибка синтеза или аудиовывода"; }
+            catch (Exception | LinkageError e) { diagnostics.failTest(id,cancelled.get()?"cancelled":"audio"); result=cancelled.get()?"Остановлено":started[0]?"Синтез прерван после начала выдачи PCM. Повтор не выполнялся.":"Ошибка синтеза или аудиовывода"; }
             finally {
                 synchronized(audioLock) { track=null;
                     if(a!=null) {try { a.pause(); a.flush(); }catch(Exception ignored){} a.release();}
                 }
-                String finalResult=result; post(() -> finish(finalResult));
+                String finalResult=result+"\n"+runReport[0].summary(); post(() -> finish(finalResult));
             }
         });
     }
@@ -348,6 +358,6 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() { requestStopLocal();diagnostics.stop();super.onStop(); }
     @Override protected void onDestroy() {
         requestStopLocal();destroyed=true;ui.removeCallbacksAndMessages(null);
-        worker.execute(diagnostics::close);worker.shutdown();super.onDestroy();
+        worker.shutdown();super.onDestroy();
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare pinned upstream sources for CPU-only Android; do not edit upstream."""
+"""Prepare pinned upstream sources for CPU/opt-in NNAPI Android; do not edit upstream."""
 from pathlib import Path
 import shutil, subprocess
 here=Path(__file__).resolve().parent
@@ -57,4 +57,28 @@ fn ort_threads() -> usize {
 ''')
 i=s.find('\n#[cfg(test)]\nmod tests')
 if i!=-1: s=s[:i]+'\n'
+# Replace only the four BlueV3 graph sessions by a guarded wrapper. Other
+# upstream consumers (DurationModel, RenikudPlus) keep the original CPU loader.
+shutil.copyfile(here/'graph_session.rs',root/'blue-rs'/'src'/'graph_session.rs')
+s=s.replace('pub mod handling;','pub mod handling;\nmod graph_session;\nuse graph_session::GraphSession;\npub use graph_session::configure as set_android_accelerator;')
+for graph in ('dp','text_encoder','vector_estimator','vocoder'):
+    s=s.replace(f'    {graph}: Session,',f'    {graph}: GraphSession,')
+s=s.replace('Result<(Session, Precision)>','Result<(GraphSession, Precision)>').replace('|session: Session, path: &Path| -> Result<Session>','|session: GraphSession, path: &Path| -> Result<GraphSession>')
+a=s.index('fn load_vector_estimator('); b=s.index('/// Whether to open the GPU flow engine',a)
+s=s[:a]+s[a:b].replace('load_session(', 'load_graph(')+s[b:]
+for graph in ('vocoder.onnx','duration_predictor_style.onnx','text_encoder.onnx'):
+    s=s.replace(f'load_session(dir.join("{graph}"))', f'load_graph(dir.join("{graph}"))')
+s=s.replace('    pub fn sample_rate(&self) -> u32 {', '''    pub fn accelerator_report(&self) -> (String,String,String) {
+        graph_session::report([("duration",&self.dp),("text_encoder",&self.text_encoder),("vector_estimator",&self.vector_estimator),("vocoder",&self.vocoder)])
+    }
+    pub fn sample_rate(&self) -> u32 {''')
+s=s.replace('fn load_session(path: impl AsRef<Path>) -> Result<Session> {','fn load_graph(path: impl AsRef<Path>) -> Result<GraphSession> { GraphSession::open(path,ort_threads()) }\n\nfn load_session(path: impl AsRef<Path>) -> Result<Session> {')
+s=s.replace('let dur = self.dp.run(ort::inputs! {','let dur = self.dp.run_owned(ort::inputs! {')
+s=s.replace('            })?;\n            output_vec_f32(&dur[0])?\n                .first()', '            },output_vec_f32)?;\n            dur.first()')
+s=s.replace('let out = self.text_encoder.run(ort::inputs! {','self.text_encoder.run_owned(ort::inputs! {')
+s=s.replace('            })?;\n            output_array3(&out[0])?\n        };','            },output_array3)?\n        };')
+s=s.replace('let out = self.vector_estimator.run(ort::inputs! {','xt = self.vector_estimator.run_owned(ort::inputs! {')
+s=s.replace('            })?;\n            xt = output_array3(&out[0])?;', '            },output_array3)?;')
+s=s.replace('let wav = self.vocoder.run(ort::inputs! {','let wav = self.vocoder.run_owned(ort::inputs! {')
+s=s.replace('        })?;\n        let wav = output_array3(&wav[0])?;', '        },output_array3)?;')
 lib.write_text(s)
