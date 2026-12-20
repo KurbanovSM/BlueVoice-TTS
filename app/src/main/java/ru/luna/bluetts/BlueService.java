@@ -35,11 +35,11 @@ public final class BlueService extends TextToSpeechService{
     float speed=Math.max(.8f,Math.min(1.2f,prefs().getFloat("speed",1f)*req.getSpeechRate()/100f));
     int q=Math.max(5,Math.min(16,prefs().getInt("steps",8)));int max=cb.getMaxBufferSize()&~1;
     if(max<2){cb.error(TextToSpeech.ERROR_OUTPUT);return;}
-    boolean accelerator=android.os.Build.VERSION.SDK_INT>=29&&prefs().getBoolean(MainActivity.ACCELERATOR,false);
+    int mode=MainActivity.readMode(prefs());
     diagnostics.start();monitoring=true;
-    final long id=diagnostics.beginTest(false,true,voice,q,speed,threads,accelerator);test=id;
+    final long id=diagnostics.beginTest(false,true,voice,q,speed,threads,mode);test=id;
     final long[] frames={0};
-    boolean ok=host.speak(seq.toString(),voice,q,speed,threads,accelerator,()->stopEpoch.get()!=epoch,r->diagnostics.provider(id,r),pcm->{
+    boolean ok=host.speak(seq.toString(),voice,q,speed,threads,mode,()->stopEpoch.get()!=epoch,r->diagnostics.provider(id,r),pcm->{
       if(stopEpoch.get()!=epoch)return false;
       if(pcm==null||pcm.length==0)return true;
       if(frames[0]==0)diagnostics.firstPcm(id);

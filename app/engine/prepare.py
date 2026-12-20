@@ -1,27 +1,39 @@
 #!/usr/bin/env python3
-"""Prepare pinned upstream sources for CPU/opt-in NNAPI Android; do not edit upstream."""
+"""Prepare pinned upstream sources for CPU/opt-in NNAPI/Vulkan Android; do not edit upstream."""
 from pathlib import Path
-import shutil, subprocess
+import shutil, subprocess, hashlib
 here=Path(__file__).resolve().parent
 up=here.parent.parent/'upstream'/'MamboTTS'
 commit='30db70df89c540d646bd829695447003b2392ac5'
 assert subprocess.check_output(['git','-C',str(up),'rev-parse','HEAD'],text=True).strip()==commit
 root=here/'prepared'
-for name in ['blue-rs','renikud-plus-rs']:
+for name in ['blue-rs','renikud-plus-rs','bluetts-engine']:
     dest=root/name
     (dest/'src').mkdir(parents=True,exist_ok=True)
     source=up/'crates'/name
     for file in (source/'src').glob('*.rs'):
-        if name=='blue-rs' and file.name in ('gpu_flow.rs','gpu_verdict.rs','ve_gpu.rs','ve_worker.rs','clone.rs'): continue
+        if name=='blue-rs' and file.name in ('gpu_flow.rs','gpu_verdict.rs','ve_worker.rs','clone.rs'): continue
         shutil.copyfile(file,dest/'src'/file.name)
     cargo=(source/'Cargo.toml').read_text()
+    if name=='bluetts-engine':
+        (dest/'selfcheck').mkdir(exist_ok=True)
+        golden=source/'selfcheck'/'golden.bin'
+        assert hashlib.sha256(golden.read_bytes()).hexdigest()=='0c1760083d882693ec29f629d1689f411c61fd34cfa827e860242f479f134bdc'
+        shutil.copyfile(golden,dest/'selfcheck'/'golden.bin')
+        # Android readback surfaces recoverable timeout instead of waiting forever.
+        ep=dest/'src'/'engine.rs'
+        e=ep.read_text()
+        a=e.index('pub async fn map_read(')
+        b=e.index('    #[cfg(target_arch = "wasm32")]',a)
+        e=e[:a]+e[a:b].replace('    let _ = device.poll(wgpu::PollType::wait_indefinitely());','    if let Err(err)=device.poll(wgpu::PollType::Wait { submission_index:None, timeout:Some(std::time::Duration::from_secs(60)) }) { staging.destroy(); return Err(format!("GPU readback: {err}")); }')+e[b:]
+        ep.write_text(e)
     if name=='blue-rs':
-        cargo='\n'.join(line for line in cargo.splitlines() if not line.startswith(('bluetts-engine =','bytemuck =','pollster =','symphonia =')))
+        cargo='\n'.join(line for line in cargo.splitlines() if not line.startswith(('bytemuck =','symphonia =')))
     cargo=cargo.replace('features = ["ndarray"]','default-features = false, features = ["std", "ndarray", "load-dynamic"]')
     (dest/'Cargo.toml').write_text(cargo+'\n')
 lib=root/'blue-rs'/'src'/'lib.rs'
 s=lib.read_text()
-for mod in ['clone','gpu_flow','gpu_verdict','ve_gpu','ve_worker']:
+for mod in ['clone','gpu_flow','gpu_verdict','ve_worker']:
     s=s.replace(f'pub mod {mod};\n','')
 a=s.index('    /// The site\'s Rust engine for the flow')
 b=s.index('\n}',a)
@@ -81,4 +93,25 @@ s=s.replace('let out = self.vector_estimator.run(ort::inputs! {','xt = self.vect
 s=s.replace('            })?;\n            xt = output_array3(&out[0])?;', '            },output_array3)?;')
 s=s.replace('let wav = self.vocoder.run(ort::inputs! {','let wav = self.vocoder.run_owned(ort::inputs! {')
 s=s.replace('        })?;\n        let wav = output_array3(&wav[0])?;', '        },output_array3)?;')
+# Restore pinned upstream GPU estimator only (not desktop worker/verdict modules).
+# Android hardware gate rejects CPU, unknown/virtual, and known software ICDs.
+ve=root/'blue-rs'/'src'/'ve_gpu.rs'
+g=ve.read_text()
+g=g.replace('if info.device_type == wgpu::DeviceType::Cpu {', '''let label=format!("{} {} {}",info.name,info.driver,info.driver_info).to_ascii_lowercase();
+        let software=["llvmpipe","lavapipe","swiftshader","software raster","softpipe","warp"].iter().any(|name|label.contains(name));
+        if software || info.device_type == wgpu::DeviceType::Cpu || (cfg!(target_os="android") && !matches!(info.device_type,wgpu::DeviceType::IntegratedGpu|wgpu::DeviceType::DiscreteGpu)) {''')
+ve.write_text(g)
+shutil.copyfile(here/'vulkan_flow.rs',root/'blue-rs'/'src'/'vulkan_flow.rs')
+s=s.replace('pub mod ve_gpu;','pub mod ve_gpu;\nmod vulkan_flow;\npub use vulkan_flow::configure as set_android_vulkan;')
+s=s.replace('    last_chunks: Vec<ChunkInfo>,','    last_chunks: Vec<ChunkInfo>,\n    vulkan: vulkan_flow::VulkanFlow,')
+s=s.replace('            last_chunks: Vec::new(),','            last_chunks: Vec::new(),\n            vulkan: vulkan_flow::VulkanFlow::open(dir),')
+s=s.replace('        graph_session::report([("duration",&self.dp),("text_encoder",&self.text_encoder),("vector_estimator",&self.vector_estimator),("vocoder",&self.vocoder)])','        self.vulkan.report(graph_session::report([("duration",&self.dp),("text_encoder",&self.text_encoder),("vector_estimator",&self.vector_estimator),("vocoder",&self.vocoder)]))')
+s=s.replace('    pub fn sample_rate(&self) -> u32 {','    pub fn vulkan_details(&self) -> String { self.vulkan.details() }\n    pub fn sample_rate(&self) -> u32 {')
+s=s.replace('        // One Euler step a run, with both guidance branches inside the graph.\n        for step in 0..opts.total_step {', '''        // Try the same FP32 upstream flow on the physical Vulkan adapter. The
+        // CPU starts from the original latent when GPU failed or isn't requested.
+        let gpu_done = if let Some(output)=self.vulkan.flow(&text_emb,&text_mask,&style.ttl,&latent_mask,&xt,opts.total_step,opts.cfg_scale){
+            xt=output;true
+        }else{false};
+        // One Euler step a run, with both guidance branches inside the graph.
+        for step in (0..opts.total_step).filter(|_| !gpu_done) {''')
 lib.write_text(s)

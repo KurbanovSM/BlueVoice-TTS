@@ -31,6 +31,9 @@ mod ipa;
 pub mod numpy_rng;
 pub mod phonemize;
 mod text;
+pub mod ve_gpu;
+mod vulkan_flow;
+pub use vulkan_flow::configure as set_android_vulkan;
 
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -154,6 +157,7 @@ pub struct BlueTts {
     /// `tts.json`'s `"model"`: the checkpoint the graphs are.
     model: Option<String>,
     last_chunks: Vec<ChunkInfo>,
+    vulkan: vulkan_flow::VulkanFlow,
 
 }
 
@@ -393,12 +397,14 @@ impl BlueTts {
             vocoder_input,
             model,
             last_chunks: Vec::new(),
+            vulkan: vulkan_flow::VulkanFlow::open(dir),
         })
     }
 
     pub fn accelerator_report(&self) -> (String,String,String) {
-        graph_session::report([("duration",&self.dp),("text_encoder",&self.text_encoder),("vector_estimator",&self.vector_estimator),("vocoder",&self.vocoder)])
+        self.vulkan.report(graph_session::report([("duration",&self.dp),("text_encoder",&self.text_encoder),("vector_estimator",&self.vector_estimator),("vocoder",&self.vocoder)]))
     }
+    pub fn vulkan_details(&self) -> String { self.vulkan.details() }
     pub fn sample_rate(&self) -> u32 {
         self.geometry.sample_rate as u32
     }
@@ -717,8 +723,13 @@ impl BlueTts {
         let total_step = Array1::from_vec(vec![opts.total_step as f32]);
         let cfg_scale = Array1::from_vec(vec![opts.cfg_scale]);
 
+        // Try the same FP32 upstream flow on the physical Vulkan adapter. The
+        // CPU starts from the original latent when GPU failed or isn't requested.
+        let gpu_done = if let Some(output)=self.vulkan.flow(&text_emb,&text_mask,&style.ttl,&latent_mask,&xt,opts.total_step,opts.cfg_scale){
+            xt=output;true
+        }else{false};
         // One Euler step a run, with both guidance branches inside the graph.
-        for step in 0..opts.total_step {
+        for step in (0..opts.total_step).filter(|_| !gpu_done) {
             let current_step = Array1::from_vec(vec![step as f32]);
             xt = self.vector_estimator.run_owned(ort::inputs! {
                 "noisy_latent" => Tensor::from_array(xt)?,

@@ -15,7 +15,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -35,6 +34,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class MainActivity extends Activity {
     public static final String SETTINGS = "blue_settings";
     public static final String ACCELERATOR = "experimental_nnapi";
+    public static final String EXECUTION_MODE = "execution_mode";
+    public static int readMode(SharedPreferences p) {return SpeechHost.safeMode(p.contains(EXECUTION_MODE)?p.getInt(EXECUTION_MODE,SpeechHost.CPU):(p.getBoolean(ACCELERATOR,false)?SpeechHost.NNAPI:SpeechHost.CPU));}
     private static final String[] VOICES = {"Maya", "Noa", "Lily", "Tamar", "Shira", "Yael", "Emma", "Sara", "Adam", "Daniel", "David", "Jonathan", "Ethan", "Michael", "Ariel"};
     private static final String SAMPLE = "Привет! Сегодня замечательный день. Давай прогуляемся по городу, а потом выпьем чаю. Как тебе такая идея?";
     private static final int EXPORT_REQUEST = 707;
@@ -54,7 +55,9 @@ public final class MainActivity extends Activity {
     private Spinner voice;
     private EditText input;
     private SeekBar quality, speed, cpu;
-    private CheckBox accelerator;
+    private Spinner accelerator;
+    private TextView acceleratorNote;
+    private int selectedMode;
     private final Object audioLock=new Object();
     private volatile AudioTrack track;
     private volatile boolean destroyed;
@@ -132,11 +135,26 @@ public final class MainActivity extends Activity {
         speedLabel = label(home, "", 17); speed = slider(home, 40, Math.round(prefs.getFloat("speed", 1f)*100)-80, this::settingsChanged);
         cpuLabel = label(home, "", 17); cpu = slider(home, 9, prefs.getInt("cpu_percent", 50)/10-1, this::settingsChanged);
         label(home, "CPU: ограничение по числу потоков, а не строгий процент загрузки.", 13);
-        accelerator=new CheckBox(this);accelerator.setText("Эксперимент: ускорение через Android NNAPI");
-        accelerator.setChecked(prefs.getBoolean(ACCELERATOR,false)); home.addView(accelerator);
-        accelerator.setEnabled(android.os.Build.VERSION.SDK_INT>=29);
-        accelerator.setOnCheckedChangeListener((button,checked)->prefs.edit().putBoolean(ACCELERATOR,checked).apply());
-        label(home,"По умолчанию CPU. NNAPI может задействовать драйвер NPU/GPU, но конкретный чип не определяется. При неподдерживаемых операциях остаётся CPU. Результат см. в диагностике.",13);
+        label(home,"Вычисления",18);
+        accelerator=new Spinner(this);accelerator.setBackgroundColor(0xffe6ebf4);
+        String[] backends={"CPU", "NNAPI (эксперимент)", "Vulkan GPU: векторный граф (эксперимент)"};
+        ArrayAdapter<String> modes=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,backends);
+        modes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        accelerator.setAdapter(modes);home.addView(accelerator,new LinearLayout.LayoutParams(-1,dp(48)));
+        selectedMode=readMode(prefs);accelerator.setSelection(selectedMode);
+        acceleratorNote=label(home,"",13);refreshAcceleratorNote();
+        accelerator.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(android.widget.AdapterView<?> a,View v,int position,long id){
+                int next=SpeechHost.safeMode(position);
+                if(next!=selectedMode){
+                    selectedMode=next;prefs.edit().putInt(EXECUTION_MODE,next).apply();
+                    // Only a deliberate change from another mode can retry an interrupted Vulkan run.
+                    if(next==SpeechHost.VULKAN&&speech.vulkanBlocked())speech.retryVulkan();
+                }
+                refreshAcceleratorNote();
+            }
+            public void onNothingSelected(android.widget.AdapterView<?> a){}
+        });
         updateSettings();
         label(home, "Текст для озвучивания", 18);
         input = new EditText(this);
@@ -162,6 +180,15 @@ public final class MainActivity extends Activity {
     private void showDiagnostics() { diagnosticsVisible=true; scroll.removeAllViews(); scroll.addView(diagnosticPage); scroll.scrollTo(0,0); refreshDiagnostics(); }
     @Override public void onBackPressed() { if (diagnosticsVisible) showHome(); else super.onBackPressed(); }
     private void settingsChanged() { updateSettings(); save(); }
+    private void refreshAcceleratorNote() {
+        if(acceleratorNote==null)return;
+        String note;
+        if(selectedMode==SpeechHost.VULKAN) note="Vulkan GPU только для векторного графа BlueV3. Все остальные графы CPU. Смотрите реальный адаптер, самопроверку и число выполненных flow в диагностике. При ошибке используется CPU.";
+        else if(selectedMode==SpeechHost.NNAPI) note="NNAPI может использовать драйвер NPU/GPU, но конкретный чип не определяется. Неподдерживаемые операции остаются на CPU.";
+        else note="CPU — исходный режим BlueV3. Vulkan и NNAPI доступны только отдельно по выбору пользователя.";
+        if(speech.vulkanBlocked())note+="\nVulkan временно заблокирован: предыдущий запрос не завершился либо защитный маркер недоступен. Для явного повтора выберите CPU, затем Vulkan.";
+        acceleratorNote.setText(note);
+    }
     private void updateSettings() {
         if (quality == null || speed == null || cpu == null) return;
         int pct=(cpu.getProgress()+1)*10;
@@ -195,7 +222,7 @@ public final class MainActivity extends Activity {
     private void finish(String message) {
         if(destroyed)return;
         busy=false; setStatus(message); progress.setVisibility(View.GONE);
-        refreshButtons(); refreshModel(); refreshDiagnostics();
+        refreshButtons(); refreshModel(); refreshDiagnostics();refreshAcceleratorNote();
     }
     private void post(Runnable action) { ui.post(() -> { if (!destroyed) action.run(); }); }
     private void refreshDownload() {
@@ -293,16 +320,16 @@ public final class MainActivity extends Activity {
         final String selected=voice.getSelectedItem().toString().toLowerCase(Locale.ROOT);
         final int n=quality.getProgress()+5, th=threadsForPercent((cpu.getProgress()+1)*10);
         final float pace=(speed.getProgress()+80)/100f;
-        final boolean useAccelerator=accelerator.isChecked()&&android.os.Build.VERSION.SDK_INT>=29;
+        final int useMode=SpeechHost.safeMode(accelerator.getSelectedItemPosition());
         worker.execute(() -> {
-            long id=diagnostics.beginTest(sample,false,selected,n,pace,th,useAccelerator);
-            final SpeechHost.RunReport[] runReport={new SpeechHost.RunReport(useAccelerator,"UNKNOWN","not_run","")};
+            long id=diagnostics.beginTest(sample,false,selected,n,pace,th,useMode);
+            final SpeechHost.RunReport[] runReport={new SpeechHost.RunReport(useMode,"UNKNOWN","not_run","","",-1)};
             final long[] frames={0}; final boolean[] started={false};
             AudioTrack a=null; String result="Синтез завершён";
             try {
                 if (cancelled.get()) throw new InterruptedException();
                 if(!sample) {a=newTrack(); synchronized(audioLock){track=a;}} final AudioTrack p=a;
-                boolean ok=speech.speak(text,selected,n,pace,th,useAccelerator,()->cancelled.get()||destroyed,r->{runReport[0]=r;diagnostics.provider(id,r);},pcm -> {
+                boolean ok=speech.speak(text,selected,n,pace,th,useMode,()->cancelled.get()||destroyed,r->{runReport[0]=r;diagnostics.provider(id,r);},pcm -> {
                     if(cancelled.get()||destroyed) return false;
                     if(pcm==null||pcm.length==0)return true;
                     int offset=0;
@@ -337,7 +364,7 @@ public final class MainActivity extends Activity {
         });
     }
     private void refreshDiagnostics() { if(diagnosticsVisible && !destroyed) diagnosticText.setText(diagnostics.currentStats()); }
-    private final Runnable tick=new Runnable() { public void run(){ if(resumed&&!destroyed){refreshDownload();refreshDiagnostics();ui.postDelayed(this,1000);} } };
+    private final Runnable tick=new Runnable() { public void run(){ if(resumed&&!destroyed){refreshDownload();refreshDiagnostics();refreshAcceleratorNote();ui.postDelayed(this,1000);} } };
     private void chooseExport() {
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("text/plain");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"BlueVoice-diagnostics.txt");startActivityForResult(i,EXPORT_REQUEST);
     }

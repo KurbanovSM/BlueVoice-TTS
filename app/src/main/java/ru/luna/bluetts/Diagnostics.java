@@ -199,7 +199,7 @@ public final class Diagnostics implements AutoCloseable {
     private static final class Test {
         long id;
         String settings = "Параметры: н/д";
-        SpeechHost.RunReport provider = new SpeechHost.RunReport(false,"UNKNOWN","not_run","");
+        SpeechHost.RunReport provider = new SpeechHost.RunReport(SpeechHost.CPU,"UNKNOWN","not_run","","",-1);
         long started;
         long cpuStart;
         long first = -1;
@@ -214,7 +214,7 @@ public final class Diagnostics implements AutoCloseable {
     /** Start immediately before synthesis, assigning an independent run ID. */
     public long beginTest(String label) {
         // Do not store even caller-provided labels: caller might accidentally pass user text.
-        return beginTestInternal("Параметры: н/д",false);
+        return beginTestInternal("Параметры: н/д",SpeechHost.CPU);
     }
 
     /** Diagnostics configuration from a restricted vocabulary; never store user text. */
@@ -222,6 +222,9 @@ public final class Diagnostics implements AutoCloseable {
         return beginTest(silentBenchmark,false,voiceId,steps,speed,threads,false);
     }
     public long beginTest(boolean silentBenchmark,boolean system, String voiceId,int steps,float speed,int threads,boolean accelerator) {
+        return beginTest(silentBenchmark,system,voiceId,steps,speed,threads,accelerator?SpeechHost.NNAPI:SpeechHost.CPU);
+    }
+    public long beginTest(boolean silentBenchmark,boolean system, String voiceId,int steps,float speed,int threads,int mode) {
         String voice = "н/д";
         String[] stock = {"shira", "maya", "lily", "emma", "sara", "noa", "tamar", "yael", "adam", "ariel", "daniel", "david", "ethan", "jonathan", "michael"};
         for (String v : stock) if (v.equalsIgnoreCase(voiceId)) { voice = v; break; }
@@ -230,15 +233,15 @@ public final class Diagnostics implements AutoCloseable {
                 + " | Шаги: " + (steps >= 5 && steps <= 16 ? String.valueOf(steps) : "н/д")
                 + " | Скорость: " + (speed >= 0.8f && speed <= 1.2f ? fmt("%.2f×", speed) : "н/д")
                 + " | Потоки: " + (threads >= 1 && threads <= 8 ? String.valueOf(threads) : "н/д");
-        return beginTestInternal(settings,accelerator);
+        return beginTestInternal(settings,mode);
     }
 
-    private long beginTestInternal(String settings,boolean accelerator) {
+    private long beginTestInternal(String settings,int mode) {
         Battery b = readBattery(true);
         synchronized (this) {
             if(active.size()>=8) { Test oldest=active.values().iterator().next(); active.remove(oldest.id);record(oldest,SystemClock.elapsedRealtime(),Process.getElapsedCpuTime(),b,0,0,"прерван"); }
             Test t = new Test();
-            t.provider=new SpeechHost.RunReport(accelerator,"UNKNOWN","not_run","");
+            t.provider=new SpeechHost.RunReport(mode,"UNKNOWN","not_run","","",-1);
             t.id = ++sequence;
             t.settings = settings;
             t.batteryStart = b;
@@ -381,6 +384,7 @@ public final class Diagnostics implements AutoCloseable {
         StringBuilder s = new StringBuilder("BlueTTS — локальная диагностика\n");
         s.append("CPU: доля одного ядра, может превышать 100%; также относительно доступных логических процессоров.\n");
         s.append("RTF = время генерации / длительность PCM; RTF < 1 быстрее реального времени.\n");
+        s.append("Vulkan — только векторный граф BlueV3. Самопроверка не равна генерации; счётчик flow показывает реально завершённые вызовы этого графа, отдельно за запрос и за текущую сессию.\n");
         s.append("NNAPI — экспериментальный драйвер Android; отметка не определяет конкретный GPU/NPU. Профиль относится к загруженным графам; при повторном синтезе может использоваться профиль первого запуска.\n");
         s.append("Батарея: приблизительный расход всего телефона, не только приложения.\n");
         s.append("Хранятся последние ").append(LIMIT).append(" локальных тестов, без исходного текста.\n\n");

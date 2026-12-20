@@ -4,10 +4,11 @@ package ru.luna.bluetts;
 public final class ProviderSmoke {
     private static double sec(long ns) { return ns / 1e9; }
     public static void main(String[] args) throws Exception {
-        if (args.length != 2) throw new IllegalArgumentException("model root and requested NNAPI boolean required");
-        boolean requested = Boolean.parseBoolean(args[1]);
+        if (args.length != 2) throw new IllegalArgumentException("model root and mode 0/1/2 (or true/false) required");
+        int mode = args[1].equals("true") ? Engine.NNAPI : args[1].equals("false") ? Engine.CPU : Integer.parseInt(args[1]);
+        boolean requested = mode != Engine.CPU;
         long loadStart = System.nanoTime();
-        try (Engine engine = Engine.load(args[0], 2, requested)) {
+        try (Engine engine = Engine.load(args[0], 2, mode)) {
             long loadDone = System.nanoTime();
             String initial = engine.actualProvider(), initialReason = engine.fallbackReason();
             long start = System.nanoTime();
@@ -22,10 +23,11 @@ public final class ProviderSmoke {
             });
             long done = System.nanoTime();
             String actual = engine.actualProvider(), reason = engine.fallbackReason(), details = engine.providerDetails();
-            System.out.printf("requestedNNAPI=%s initial=%s/%s final=%s/%s details=%s%n", requested, initial, initialReason, actual, reason, details);
+            System.out.printf("mode=%d initial=%s/%s final=%s/%s details=%s vulkanDetails=%s%n", mode, initial, initialReason, actual, reason, details, engine.vulkanDetails());
             System.out.printf("load=%.3fs firstPCM=%.3fs gen=%.3fs chunks=%d frames=%d audio=%.3fs peak=%d pcmHash=%016x%n", sec(loadDone-loadStart), sec(first[0]-start), sec(done-start), chunks[0], frames[0], frames[0]/44100.0, peak[0], hash[0]);
             if(!ok || chunks[0]<1 || frames[0]<44100/3 || peak[0]<100 || energy[0]/Math.max(1,frames[0])<100 || !"CPU".equals(actual)) throw new AssertionError("PCM sanity or expected host CPU provider failed");
-            if(requested && (reason==null || reason.equals("none") || reason.equals("not_requested"))) throw new AssertionError("host NNAPI request did not report fallback");
+            if(requested && (reason==null || reason.equals("none") || reason.equals("not_requested"))) throw new AssertionError("host accelerator request did not report fallback");
+            if(mode==Engine.VULKAN && (!"gpu_unsupported_device".equals(reason)|| !engine.vulkanDetails().isEmpty())) throw new AssertionError("forced host Vulkan request did not report unavailable");
             if(!requested && !"not_requested".equals(reason) && !"none".equals(reason)) throw new AssertionError("explicit CPU request misreported fallback");
             System.out.println("PASS: host CPU PCM and honest provider state");
         }

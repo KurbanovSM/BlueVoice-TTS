@@ -10,12 +10,14 @@ fn report(env: &mut JNIEnv, error: impl std::fmt::Display) {
         let _ = env.throw_new("java/lang/IllegalStateException", format!("BlueV3: {error}"));
     }
 }
-fn load(root: String, threads: jint, accelerator:bool) -> Result<State> {
+fn load(root: String, threads: jint, mode:jint) -> Result<State> {
     if !(1..=8).contains(&threads) { bail!("threads must be 1–8"); }
+    if !(0..=2).contains(&mode){bail!("invalid engine mode");}
     let _guard = LOAD_LOCK.lock().map_err(|_| anyhow::anyhow!("engine loading mutex poisoned"))?;
     let _ = ort::init_from("libonnxruntime.so")?.with_name("BlueV3 Android").commit();
     blue_rs::set_android_threads(threads as usize);
-    blue_rs::set_android_accelerator(accelerator);
+    blue_rs::set_android_accelerator(mode==1);
+    blue_rs::set_android_vulkan(mode==2);
     let root = PathBuf::from(root);
     let model = BlueTts::from_dir_with_precision(&root, PrecisionSetting::Int8)?;
     if model.model() != Some(blue_rs::RELEASE_MODEL) { bail!("expected model {}", blue_rs::RELEASE_MODEL); }
@@ -24,8 +26,8 @@ fn load(root: String, threads: jint, accelerator:bool) -> Result<State> {
     Ok(State { model, frontend, root })
 }
 #[no_mangle]
-pub extern "system" fn Java_ru_luna_bluetts_Engine_nativeLoad(mut env: JNIEnv, _: JClass, root: JString, threads: jint, accelerator:jboolean) -> jlong {
-    match catch_unwind(AssertUnwindSafe(|| -> Result<State> { load(env.get_string(&root)?.into(), threads,accelerator==JNI_TRUE) })) {
+pub extern "system" fn Java_ru_luna_bluetts_Engine_nativeLoad(mut env: JNIEnv, _: JClass, root: JString, threads: jint, mode:jint) -> jlong {
+    match catch_unwind(AssertUnwindSafe(|| -> Result<State> { load(env.get_string(&root)?.into(), threads,mode) })) {
         Ok(Ok(state)) => Box::into_raw(Box::new(state)) as jlong,
         Ok(Err(err)) => { report(&mut env, format!("{err:#}")); 0 },
         Err(_) => { report(&mut env, "native panic while loading model"); 0 }
@@ -69,7 +71,7 @@ pub extern "system" fn Java_ru_luna_bluetts_Engine_nativeReport(mut env:JNIEnv,_
         if handle==0{bail!("closed engine");}
         let state=unsafe{&*(handle as *const State)};
         let (provider,reason,details)=state.model.accelerator_report();
-        let value=match field{0=>provider,1=>reason,2=>details,_=>bail!("invalid report field")};
+        let value=match field{0=>provider,1=>reason,2=>details,3=>state.model.vulkan_details(),_=>bail!("invalid report field")};
         Ok(env.new_string(value)?.into_raw())
     })){
         Ok(Ok(value))=>value,
