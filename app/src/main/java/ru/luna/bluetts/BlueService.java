@@ -35,12 +35,12 @@ public final class BlueService extends TextToSpeechService{
     float speed=Math.max(.8f,Math.min(1.2f,prefs().getFloat("speed",1f)*req.getSpeechRate()/100f));
     int q=Math.max(5,Math.min(16,prefs().getInt("steps",8)));int max=cb.getMaxBufferSize()&~1;
     if(max<2){cb.error(TextToSpeech.ERROR_OUTPUT);return;}
-    boolean ok=host.speak(seq.toString(),voice,q,speed,threads,pcm->{
+    boolean ok=host.speak(seq.toString(),voice,q,speed,threads,()->stopEpoch.get()!=epoch,pcm->{
       if(stopEpoch.get()!=epoch)return false;byte[] bytes=new byte[Math.min(max,Math.max(2,Math.min(pcm.length,16384)*2))];
       for(int i=0;i<pcm.length;){if(stopEpoch.get()!=epoch)return false;int n=Math.min(pcm.length-i,bytes.length/2);
        for(int j=0;j<n;j++){int val=pcm[i+j];bytes[2*j]=(byte)val;bytes[2*j+1]=(byte)(val>>8);}
        if(cb.audioAvailable(bytes,0,n*2)!=TextToSpeech.SUCCESS)return false;i+=n;}return true;});
     if(!ok&&epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);
-   }catch(Exception|LinkageError ex){cb.error(TextToSpeech.ERROR_SYNTHESIS);}finally{cb.done();}
+   }catch(Exception|LinkageError ex){if(epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);}finally{cb.done();}
  }
 }
