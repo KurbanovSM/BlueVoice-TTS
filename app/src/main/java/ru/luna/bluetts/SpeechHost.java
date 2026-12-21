@@ -34,6 +34,7 @@ public final class SpeechHost {
         public final int mode;
         public final String provider, reason, details, vulkanDetails;
         public final long currentFlows,totalFlows;
+        public long loadMs=-1; public int loadAttempts; public String cache="н/д"; public StageTimings stages;
         RunReport(boolean requested,String provider,String reason,String details){this(requested?NNAPI:CPU,provider,reason,details,"",-1);}
         RunReport(int mode,String provider,String reason,String details,String vulkanDetails,long beforeFlows) {
             this.mode=safeMode(mode);this.requested=this.mode!=CPU;
@@ -101,6 +102,8 @@ public final class SpeechHost {
         final BooleanSupplier stopped=()->epoch!=generation.get()||cancelled.getAsBoolean();
         final AtomicBoolean outputStarted=new AtomicBoolean();
         boolean marked=false;
+        Timing timing=new Timing();
+        boolean initialPublished=false;
         try{synchronized(this){
             if(!store.isReady())throw new IllegalStateException("Сначала скачайте модель в BlueVoice");
             if(stopped.getAsBoolean()){report.accept(notRun(requested));return false;}
@@ -111,40 +114,51 @@ public final class SpeechHost {
                 else {effective=CPU;guardReason=g==VulkanGuard.Start.BLOCKED?"gpu_guard_blocked":"gpu_guard_storage_error";}
             }
             if(engine==null||lastThreads!=threads||lastRequested!=requested||lastEffective!=effective){
-                releaseLocked();lastThreads=threads;lastRequested=requested;lastEffective=effective;fallbackOverride=guardReason;
-                try { engine=Engine.load(store.root().getPath(),threads,effective); }
+                timing.cache="cold"; releaseLocked();lastThreads=threads;lastRequested=requested;lastEffective=effective;fallbackOverride=guardReason;
+                try { engine=timedLoad(threads,effective,timing); }
                 catch(Exception|LinkageError failure) {
                     if(effective==CPU||stopped.getAsBoolean())throw failure;
                     fallbackOverride=requested==VULKAN?"gpu_load_failed":"load_failed";
                     report.accept(new RunReport(requested,"UNKNOWN",fallbackOverride,"","",-1));
-                    engine=Engine.load(store.root().getPath(),threads,CPU);
+                    engine=timedLoad(threads,CPU,timing);
                 }
             }
+            if(timing.loadAttempts==0)timing.cache="warm";
             if(!guardReason.isEmpty())fallbackOverride=guardReason;
             RunReport initial=readReport(requested,-1,null);long beforeFlows=initial.totalFlows;
-            report.accept(readReport(requested,beforeFlows,null));
+            report.accept(withTiming(readReport(requested,beforeFlows,null),timing,false));initialPublished=true;
             if(stopped.getAsBoolean())return false;
             RunReport priorFallback=null;
             try {
-                return run(text,voice,steps,speed,stopped,outputStarted,callback);
+                return run(text,voice,steps,speed,stopped,outputStarted,callback,timing);
             } catch(Exception|LinkageError failure) {
                 // Replaying is forbidden if the sink has received even one fragment.
                 RunReport previous=readReport(requested,beforeFlows,null); report.accept(previous);
                 if(effective==CPU||!fallbackOverride.isEmpty()||"CPU".equals(previous.provider)||outputStarted.get()
                         ||stopped.getAsBoolean()||failure instanceof InterruptedException||Thread.currentThread().isInterrupted())throw failure;
                 priorFallback=previous;
-                releaseLocked();fallbackOverride=requested==VULKAN?"gpu_runtime_failed_before_pcm":"runtime_failed_before_pcm";
+                releaseLocked();timing.nativeStarted.set(false);fallbackOverride=requested==VULKAN?"gpu_runtime_failed_before_pcm":"runtime_failed_before_pcm";
                 report.accept(new RunReport(requested,"UNKNOWN",fallbackOverride,"",previous.vulkanDetails,beforeFlows));
                 if(stopped.getAsBoolean())return false;
-                engine=Engine.load(store.root().getPath(),threads,CPU);
-                report.accept(readReport(requested,beforeFlows,priorFallback));
-                return run(text,voice,steps,speed,stopped,outputStarted,callback);
-            } finally { report.accept(readReport(requested,beforeFlows,priorFallback)); }
-        }}finally{if(marked)guard.finish();busy.set(false);}
+                engine=timedLoad(threads,CPU,timing);
+                report.accept(withTiming(readReport(requested,beforeFlows,priorFallback),timing,false));
+                return run(text,voice,steps,speed,stopped,outputStarted,callback,timing);
+            } finally { report.accept(withTiming(readReport(requested,beforeFlows,priorFallback),timing,true)); }
+        }}catch(Exception|LinkageError failure){if(!initialPublished&&timing.loadAttempts>0)report.accept(withTiming(readReport(requested,-1,null),timing,false));throw failure;}finally{if(marked)guard.finish();busy.set(false);}
+    }
+    private static final class Timing {final AtomicBoolean nativeStarted=new AtomicBoolean();long loadNs;int loadAttempts;String cache="н/д";}
+    private Engine timedLoad(int threads,int mode,Timing timing) {
+        long start=System.nanoTime();timing.loadAttempts++;if("warm".equals(timing.cache))timing.cache="warm+reload";
+        try{return Engine.load(store.root().getPath(),threads,mode);}finally{timing.loadNs+=Math.max(0,System.nanoTime()-start);}
+    }
+    private RunReport withTiming(RunReport r,Timing t,boolean completed) {
+        r.loadAttempts=t.loadAttempts;r.cache=t.cache;r.loadMs="н/д".equals(t.cache)?-1:t.loadNs/1000000L;
+        if(completed&&engine!=null&&t.nativeStarted.get())try{r.stages=StageTimings.parse(engine.stageTimings());}catch(RuntimeException|LinkageError ignored){}
+        return r;
     }
     private static RunReport notRun(int mode){return new RunReport(mode,"UNKNOWN","not_run","","",-1);}
-    private boolean run(String text,String voice,int steps,float speed,BooleanSupplier stopped,AtomicBoolean outputStarted,Engine.Callback callback)throws Exception {
-        return PcmPipeline.run(sink->engine.synth(text,voice,steps,speed,sink::accept),stopped,pcm->{
+    private boolean run(String text,String voice,int steps,float speed,BooleanSupplier stopped,AtomicBoolean outputStarted,Engine.Callback callback,Timing timing)throws Exception {
+        return PcmPipeline.run(sink->{timing.nativeStarted.set(true);return engine.synth(text,voice,steps,speed,sink::accept);},stopped,pcm->{
             if(pcm!=null&&pcm.length>0)outputStarted.set(true);
             return callback.onChunk(pcm);
         });
@@ -153,7 +167,7 @@ public final class SpeechHost {
         String provider="UNKNOWN",reason="unknown",details="",vulkan="";
         if(engine!=null)try{provider=engine.actualProvider();reason=engine.fallbackReason();details=engine.providerDetails();vulkan=engine.vulkanDetails();}
         catch(RuntimeException|LinkageError ignored){}
-        if(vulkan.isEmpty()&&priorFallback!=null)vulkan=priorFallback.vulkanDetails;
+        if((vulkan==null||vulkan.isEmpty())&&priorFallback!=null)vulkan=priorFallback.vulkanDetails;
         if(!fallbackOverride.isEmpty())reason=fallbackOverride;
         return new RunReport(requested,provider,reason,details,vulkan,beforeFlows);
     }

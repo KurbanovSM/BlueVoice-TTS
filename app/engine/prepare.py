@@ -114,4 +114,15 @@ s=s.replace('        // One Euler step a run, with both guidance branches inside
         }else{false};
         // One Euler step a run, with both guidance branches inside the graph.
         for step in (0..opts.total_step).filter(|_| !gpu_done) {''')
+# Timers observe existing calls without changing tokens, stage ordering or PCM.
+shutil.copyfile(here/'stage_timings.rs',root/'blue-rs'/'src'/'stage_timings.rs')
+s=s.replace('pub mod handling;','pub mod handling;\npub mod stage_timings;')
+a=s.index('pub fn stream_text_chunks(')
+s=s[:a]+s[a:].replace('let prepared = phonemizer.prepare(text, language);','let prepared = stage_timings::measure(6,||phonemizer.prepare(text, language));',1).replace('phonemizer.phonemize_stream_unit(&prepared[start..end], language)?','stage_timings::measure(1,||phonemizer.phonemize_stream_unit(&prepared[start..end], language))?',1).replace('for unit in phonemizer.phonemize_units(&prepared, language)? {','for unit in stage_timings::measure(1,||phonemizer.phonemize_units(&prepared, language))? {',1)
+s=s.replace('let raw_duration = {','let raw_duration = {\n            let _timer=stage_timings::timer(2);',1)
+s=s.replace('let text_emb = {','let text_emb = {\n            let _timer=stage_timings::timer(3);',1)
+s=s.replace('let gpu_done = if let Some(output)=','let ve_timer=stage_timings::timer(4);\n        let gpu_done = if let Some(output)=',1)
+s=s.replace('        // The vocoder takes the normalised flow output as it is.','        drop(ve_timer);\n        // The vocoder takes the normalised flow output as it is.',1)
+s=s.replace('let wav = self.vocoder.run_owned(ort::inputs! {','let vocoder_timer=stage_timings::timer(5);\n        let wav = self.vocoder.run_owned(ort::inputs! {',1)
+s=s.replace('        // The full decoded length of the chunk: the release trims no edge.','        drop(vocoder_timer);\n        // The full decoded length of the chunk: the release trims no edge.',1)
 lib.write_text(s)

@@ -26,5 +26,6 @@ public class Engine {
  public String fallbackReason(){return mode==2&&flows==0?"pending":mode!=0?"none":"not_requested";}
  public String providerDetails(){String cpu="CPU(not_requested)";return "duration:"+(mode==1?"NNAPI=12,CPU=4":cpu)+"; text_encoder:"+cpu+"; vector_estimator:"+(mode==2?(flows==0?"VULKAN_PENDING(pending)":"VULKAN(flow="+flows+")"):cpu)+"; vocoder:"+cpu;}
  public String vulkanDetails(){return mode==2?"Vulkan|Fixture GPU 123|golden=pass|flows="+flows:"";}
+ public String stageTimings(){return "v=1;voice_us=10;norm_us=20;g2p_us=30;dp_us=40;encoder_us=50;ve_us=60;vocoder_us=70;first_voice_us=10;first_norm_us=20;first_g2p_us=30;first_dp_us=40;first_encoder_us=50;first_ve_us=60;first_vocoder_us=70;first_total_us=280;total_us=300;first_tokens=12;first_samples=99;chunks=1";}
  public void release(){}
 }

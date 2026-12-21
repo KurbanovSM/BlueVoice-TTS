@@ -29,6 +29,9 @@ public final class AcceleratorHostTest {
   eq(recovered.retry()&&recovered.begin()==VulkanGuard.Start.OK&&memory.p&&!memory.b&&!recovered.retry(),"explicit retry invalid");recovered.finish();eq(!memory.p&&!recovered.blocked(),"normal return marker");
   memory.fail=true;eq(recovered.begin()==VulkanGuard.Start.STORAGE_ERROR&&recovered.blocked(),"failed write allowed Vulkan");
   SpeechHost.RunReport sanitized=new SpeechHost.RunReport(2,"fake_gpu","arbitrary message","raw text","Vulkan|invalid@adapter|golden=pass|flows=1",0);eq(sanitized.provider.equals("UNKNOWN")&&sanitized.reason.equals("unknown")&&sanitized.details.isEmpty()&&sanitized.vulkanDetails.isEmpty(),"metadata sanitizer");
-  System.out.println("17 accelerator/guard fixture scenarios passed; no actual GPU/NNAPI hardware measured");
+  setup("");eq(invoke(2)&&report.get().stages!=null&&report.get().cache.equals("cold")&&report.get().loadAttempts==1,"cold timings");
+  eq(invoke(2)&&report.get().cache.equals("warm")&&report.get().loadMs==0&&report.get().stages.summary().contains("G2P"),"warm timings");
+  String valid=new Engine(2).stageTimings();eq(StageTimings.parse(valid)!=null&&StageTimings.parse(valid.replace("norm_us=20","norm_us=private text"))==null&&StageTimings.parse(valid+";extra=1")==null,"strict timing sanitizer");
+  System.out.println("20 accelerator/guard/timing fixture scenarios passed; no actual GPU/NNAPI hardware measured");
  }
 }

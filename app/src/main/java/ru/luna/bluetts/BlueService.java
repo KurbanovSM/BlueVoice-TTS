@@ -46,7 +46,7 @@ public final class BlueService extends TextToSpeechService{
       byte[] bytes=new byte[Math.min(max,Math.max(2,Math.min(pcm.length,16384)*2))];
       for(int i=0;i<pcm.length;){if(stopEpoch.get()!=epoch)return false;int n=Math.min(pcm.length-i,bytes.length/2);
        for(int j=0;j<n;j++){int val=pcm[i+j];bytes[2*j]=(byte)val;bytes[2*j+1]=(byte)(val>>8);}
-       if(cb.audioAvailable(bytes,0,n*2)!=TextToSpeech.SUCCESS)return false;i+=n;frames[0]+=n;}return true;});
+       if(cb.audioAvailable(bytes,0,n*2)!=TextToSpeech.SUCCESS)return false;diagnostics.callbackAccepted(id);i+=n;frames[0]+=n;}return true;});
     if(ok&&frames[0]>0&&epoch==stopEpoch.get())diagnostics.finishTest(id,frames[0],44100);
     else {diagnostics.failTest(id,epoch!=stopEpoch.get()?"cancelled":frames[0]>0?"audio":"busy");if(epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);}
     test=-1;

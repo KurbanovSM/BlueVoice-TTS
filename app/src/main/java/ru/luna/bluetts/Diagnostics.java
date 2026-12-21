@@ -202,7 +202,8 @@ public final class Diagnostics implements AutoCloseable {
         SpeechHost.RunReport provider = new SpeechHost.RunReport(SpeechHost.CPU,"UNKNOWN","not_run","","",-1);
         long started;
         long cpuStart;
-        long first = -1;
+        long first = -1, firstWrite=-1, playReturned=-1, callbackAccepted=-1, synthesisEnd=-1,synthesisCpu=-1;
+        int underruns=-1;
         boolean batteryInvalid;
         Battery batteryStart;
         long peakPssKiB = -1;
@@ -259,6 +260,13 @@ public final class Diagnostics implements AutoCloseable {
         if (t!=null && t.first<0) t.first=SystemClock.elapsedRealtime();
     }
 
+    public synchronized void firstWrite(long id){Test t=active.get(id);if(t!=null&&t.firstWrite<0)t.firstWrite=SystemClock.elapsedRealtime();}
+    public synchronized void playReturned(long id){Test t=active.get(id);if(t!=null&&t.playReturned<0)t.playReturned=SystemClock.elapsedRealtime();}
+    public synchronized void callbackAccepted(long id){Test t=active.get(id);if(t!=null&&t.callbackAccepted<0)t.callbackAccepted=SystemClock.elapsedRealtime();}
+    public synchronized void underruns(long id,int count){Test t=active.get(id);if(t!=null&&count>=0)t.underruns=count;}
+    public synchronized void synthesisEnded(long id){Test t=active.get(id);if(t!=null&&t.synthesisEnd<0){t.synthesisEnd=SystemClock.elapsedRealtime();t.synthesisCpu=Process.getElapsedCpuTime();}}
+    private static String since(Test t,long time){return time>=t.started?fmt("%.3f с",(time-t.started)/1000.0):"н/д";}
+
     /** Only validated provider metadata, associated with exactly this run. */
     public synchronized void provider(long testId,SpeechHost.RunReport report) {
         Test t=active.get(testId);if(t!=null&&report!=null)t.provider=report;
@@ -290,14 +298,19 @@ public final class Diagnostics implements AutoCloseable {
     }
 
     private void record(Test t, long end, long cpu, Battery b, long frames, int rate, String status) {
-        long elapsed = Math.max(0, end - t.started);
+        long genEnd=t.synthesisEnd>=0?t.synthesisEnd:end;
+        long elapsed = Math.max(0, genEnd - t.started);
         double duration = rate > 0 && frames > 0 ? (double) frames / rate : Double.NaN;
         double rtf = Double.isNaN(duration) ? Double.NaN : elapsed / 1000.0 / duration;
-        double avgCpu = processCpu(t.cpuStart, cpu, t.started, end);
+        double avgCpu = processCpu(t.cpuStart,t.synthesisCpu>=0?t.synthesisCpu:cpu,t.started,genEnd);
         String first = t.first >= t.started ? fmt("%.3f с", (t.first - t.started) / 1000.0) : "н/д";
         String summary = "Тест #" + t.id + " — " + status
                 + "\n" + t.settings + "\n" + t.provider.summary()
                 + (t.provider.details.isEmpty()?"":"\nГрафы: "+t.provider.details)
+                + "\nСессия модели: "+t.provider.cache+" | загрузка: "+(t.provider.loadMs<0?"н/д":t.provider.loadMs+" мс")+" | попытки: "+t.provider.loadAttempts
+                + "\nНативные этапы (последняя попытка): "+(t.provider.stages==null?"н/д":"\n"+t.provider.stages.summary())
+                + "\nПервый AudioTrack.write: "+since(t,t.firstWrite)+" | play вернулся: "+since(t,t.playReturned)+" | underruns: "+(t.underruns<0?"н/д":t.underruns)
+                + "\nПервый успешный audioAvailable (клиент TTS): "+since(t,t.callbackAccepted)
                 + "\nДо первого PCM: " + first
                 + " | Генерация: " + fmt("%.3f с", elapsed / 1000.0)
                 + "\nPCM: " + (Double.isNaN(duration) ? "н/д" : fmt("%.3f с, %d Гц", duration, rate))
@@ -383,7 +396,7 @@ public final class Diagnostics implements AutoCloseable {
     public synchronized String exportText() {
         StringBuilder s = new StringBuilder("BlueTTS — локальная диагностика\n");
         s.append("CPU: доля одного ядра, может превышать 100%; также относительно доступных логических процессоров.\n");
-        s.append("RTF = время генерации / длительность PCM; RTF < 1 быстрее реального времени.\n");
+        s.append("RTF = время генерации / длительность PCM; RTF < 1 быстрее реального времени. total_us включает ожидание PCM; norm_us — нормализация, g2p_us — фонемизация. Cold/warm — загрузка или переиспользование нативной сессии. Этапы native отражают последнюю попытку. AudioTrack.write/play и audioAvailable — возвраты API, не момент слышимого звука; underruns — счётчик AudioTrack, не число пауз.\n");
         s.append("Vulkan — только векторный граф BlueV3. Самопроверка не равна генерации; счётчик flow показывает реально завершённые вызовы этого графа, отдельно за запрос и за текущую сессию.\n");
         s.append("NNAPI — экспериментальный драйвер Android; отметка не определяет конкретный GPU/NPU. Профиль относится к загруженным графам; при повторном синтезе может использоваться профиль первого запуска.\n");
         s.append("Батарея: приблизительный расход всего телефона, не только приложения.\n");

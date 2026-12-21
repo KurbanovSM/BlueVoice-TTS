@@ -283,7 +283,7 @@ public final class MainActivity extends Activity {
         return a;
     }
     /** Begin after a short initial prefill. The bounded read-ahead queue supplies later chunks. */
-    private int startPlayback(AudioTrack a,short[] pcm) {
+    private int startPlayback(AudioTrack a,short[] pcm,long id) {
         synchronized(audioLock) {
             if(cancelled.get()||destroyed)return -1;
             int prefill=Math.min(pcm.length,Math.min(RATE/5,a.getBufferSizeInFrames()));
@@ -291,14 +291,14 @@ public final class MainActivity extends Activity {
             while(offset<prefill) {
                 int n=a.write(pcm,offset,prefill-offset,AudioTrack.WRITE_NON_BLOCKING);
                 if(n<0)throw new IllegalStateException("audio prefill");
-                if(n==0)break; offset+=n;
+                if(n==0)break; diagnostics.firstWrite(id);offset+=n;
             }
             if(android.os.Build.VERSION.SDK_INT>=31) a.setStartThresholdInFrames(Math.max(1,offset));
             if(cancelled.get()||destroyed)return -1;
-            a.play(); return offset;
+            a.play();diagnostics.playReturned(id); return offset;
         }
     }
-    private boolean writePcm(AudioTrack a, short[] pcm,int offset) {
+    private boolean writePcm(AudioTrack a, short[] pcm,int offset,long id) {
         long lastProgress=SystemClock.elapsedRealtime();
         while(offset<pcm.length) {
             if(cancelled.get()||destroyed) return false;
@@ -308,7 +308,7 @@ public final class MainActivity extends Activity {
             if(n==0) {
                 if(SystemClock.elapsedRealtime()-lastProgress>5000)throw new IllegalStateException("audio output stalled");
                 SystemClock.sleep(15);
-            } else lastProgress=SystemClock.elapsedRealtime();
+            } else {diagnostics.firstWrite(id);lastProgress=SystemClock.elapsedRealtime();}
         }
         return true;
     }
@@ -335,15 +335,15 @@ public final class MainActivity extends Activity {
                     int offset=0;
                     if(!started[0]) {
                         started[0]=true; diagnostics.firstPcm(id);
-                        if(!sample) { offset=startPlayback(p,pcm); if(offset<0)return false; post(() -> setStatus("Воспроизводится…")); }
+                        if(!sample) { offset=startPlayback(p,pcm,id); if(offset<0)return false; post(() -> setStatus("Воспроизводится…")); }
                     }
-                    if(!sample && !writePcm(p,pcm,offset)) return false;
+                    if(!sample && !writePcm(p,pcm,offset,id)) return false;
                     frames[0]+=pcm.length; return true;
                 });
                 if(cancelled.get()||destroyed) throw new InterruptedException();
                 if(!ok||!started[0]) { diagnostics.failTest(id,"busy"); result="Движок занят или не вернул звук"; }
                 else {
-                    diagnostics.finishTest(id,frames[0],RATE);
+                    diagnostics.synthesisEnded(id);
                     // AudioTrack can still have buffered samples after the inference ends.
                     if(!sample) {
                         long pending=Math.max(0,frames[0]-Integer.toUnsignedLong(p.getPlaybackHeadPosition()));
@@ -351,10 +351,13 @@ public final class MainActivity extends Activity {
                         while(!cancelled.get()&&!destroyed && Integer.toUnsignedLong(p.getPlaybackHeadPosition())<frames[0] && SystemClock.elapsedRealtime()<deadline) SystemClock.sleep(30);
                         if(cancelled.get()||destroyed)result="Остановлено";
                         else if(Integer.toUnsignedLong(p.getPlaybackHeadPosition())<frames[0])result="Аудиовывод не завершился";
+                        diagnostics.underruns(id,p.getUnderrunCount());
                     }
+                    if(cancelled.get()||destroyed)diagnostics.failTest(id,"cancelled");
+                    else diagnostics.finishTest(id,frames[0],RATE);
                 }
-            } catch (InterruptedException e) { diagnostics.failTest(id,"cancelled"); result="Остановлено"; }
-            catch (Exception | LinkageError e) { diagnostics.failTest(id,cancelled.get()?"cancelled":"audio"); result=cancelled.get()?"Остановлено":started[0]?"Синтез прерван после начала выдачи PCM. Повтор не выполнялся.":"Ошибка синтеза или аудиовывода"; }
+            } catch (InterruptedException e) { if(a!=null)try{diagnostics.underruns(id,a.getUnderrunCount());}catch(RuntimeException ignored){} diagnostics.failTest(id,"cancelled"); result="Остановлено"; }
+            catch (Exception | LinkageError e) { if(a!=null)try{diagnostics.underruns(id,a.getUnderrunCount());}catch(RuntimeException ignored){} diagnostics.failTest(id,cancelled.get()?"cancelled":"audio"); result=cancelled.get()?"Остановлено":started[0]?"Синтез прерван после начала выдачи PCM. Повтор не выполнялся.":"Ошибка синтеза или аудиовывода"; }
             finally {
                 synchronized(audioLock) { track=null;
                     if(a!=null) {try { a.pause(); a.flush(); }catch(Exception ignored){} a.release();}

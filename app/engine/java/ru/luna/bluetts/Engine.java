@@ -34,6 +34,7 @@ public final class Engine implements AutoCloseable {
     public synchronized String fallbackReason() { return report(1); }
     public synchronized String providerDetails() { return report(2); }
     public synchronized String vulkanDetails() { return report(3); }
+    public synchronized String stageTimings() { return report(4); }
     private String report(int field) {
         if(handle==0) throw new IllegalStateException("Engine is closed");
         return nativeReport(handle,field);

@@ -23,6 +23,7 @@ macro_rules! regex {
 pub mod bot;
 mod chunking;
 pub mod handling;
+pub mod stage_timings;
 mod graph_session;
 use graph_session::GraphSession;
 pub use graph_session::configure as set_android_accelerator;
@@ -692,6 +693,7 @@ impl BlueTts {
         // Scoped so the session outputs, which borrow self, are released
         // before the vocoder call needs self again.
         let raw_duration = {
+            let _timer=stage_timings::timer(2);
             let dur = self.dp.run_owned(ort::inputs! {
                 "text_ids" => Tensor::from_array(text_ids.clone())?,
                 "style_dp" => Tensor::from_array(style.dp.clone())?,
@@ -708,6 +710,7 @@ impl BlueTts {
         let duration = chunk_duration(raw_duration, opts.speed, style.speed_scale(), &opts.lang);
 
         let text_emb = {
+            let _timer=stage_timings::timer(3);
             self.text_encoder.run_owned(ort::inputs! {
                 "text_ids" => Tensor::from_array(text_ids)?,
                 "style_ttl" => Tensor::from_array(style.ttl.clone())?,
@@ -725,6 +728,7 @@ impl BlueTts {
 
         // Try the same FP32 upstream flow on the physical Vulkan adapter. The
         // CPU starts from the original latent when GPU failed or isn't requested.
+        let ve_timer=stage_timings::timer(4);
         let gpu_done = if let Some(output)=self.vulkan.flow(&text_emb,&text_mask,&style.ttl,&latent_mask,&xt,opts.total_step,opts.cfg_scale){
             xt=output;true
         }else{false};
@@ -743,11 +747,14 @@ impl BlueTts {
             },output_array3)?;
         }
 
+        drop(ve_timer);
         // The vocoder takes the normalised flow output as it is.
         let vocoder_input = self.vocoder_input.clone();
+        let vocoder_timer=stage_timings::timer(5);
         let wav = self.vocoder.run_owned(ort::inputs! {
             vocoder_input.as_str() => Tensor::from_array(xt)?,
         },output_array3)?;
+        drop(vocoder_timer);
         // The full decoded length of the chunk: the release trims no edge.
         let mut samples: Vec<f32> = wav.iter().copied().collect();
         limit_peak(&mut samples, self.release.peak_limit);
@@ -1010,7 +1017,7 @@ pub fn stream_text_chunks(
     mut on_chunk: impl FnMut(String) -> Result<()>,
 ) -> Result<()> {
     let language = Language::try_from(lang)?;
-    let prepared = phonemizer.prepare(text, language);
+    let prepared = stage_timings::measure(6,||phonemizer.prepare(text, language));
     let mut packer = ChunkPacker::new(language.code(), max_ids);
     let mut produced = false;
     if language == Language::Hebrew {
@@ -1032,7 +1039,7 @@ pub fn stream_text_chunks(
             }
         }
         for &(start, end) in &spans {
-            let ipa = phonemizer.phonemize_stream_unit(&prepared[start..end], language)?;
+            let ipa = stage_timings::measure(1,||phonemizer.phonemize_stream_unit(&prepared[start..end], language))?;
             if ipa.is_empty() {
                 continue;
             }
@@ -1056,7 +1063,7 @@ pub fn stream_text_chunks(
             }
         }
     } else {
-        for unit in phonemizer.phonemize_units(&prepared, language)? {
+        for unit in stage_timings::measure(1,||phonemizer.phonemize_units(&prepared, language))? {
             produced |= !unit.is_empty();
             for chunk in packer.add(&unit) {
                 on_chunk(chunk)?;
