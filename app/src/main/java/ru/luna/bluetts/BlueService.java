@@ -9,32 +9,46 @@ public final class BlueService extends TextToSpeechService{
  private String defaultVoice(){String v=prefs().getString("voice","shira");return SpeechHost.validVoice(v)?v:"shira";}
  @Override protected String[] onGetLanguage(){return new String[]{"rus","RUS",""};}
  @Override protected int onIsLanguageAvailable(String lang,String country,String variant){
-    if(!("rus".equalsIgnoreCase(lang)||"ru".equalsIgnoreCase(lang)))return TextToSpeech.LANG_NOT_SUPPORTED;
+    if(!TtsValidation.russian(lang))return TextToSpeech.LANG_NOT_SUPPORTED;
     if(!store.isReady())return TextToSpeech.LANG_MISSING_DATA;
     return country!=null&&(country.equalsIgnoreCase("rus")||country.equalsIgnoreCase("ru"))?TextToSpeech.LANG_COUNTRY_AVAILABLE:TextToSpeech.LANG_AVAILABLE;
  }
- @Override protected int onLoadLanguage(String l,String c,String v){return onIsLanguageAvailable(l,c,v);}
+ @Override protected int onLoadLanguage(String l,String c,String v){
+    int status=onIsLanguageAvailable(l,c,v);
+    if(status<0)recordRejection(status==TextToSpeech.LANG_MISSING_DATA?TtsValidation.Failure.MODEL_NOT_READY:TtsValidation.Failure.LANGUAGE_UNAVAILABLE);
+    return status;
+ }
  @Override public String onGetDefaultVoiceNameFor(String l,String c,String v){return onIsLanguageAvailable(l,c,v)>=0?defaultVoice():null;}
  @Override public List<Voice> onGetVoices(){List<Voice> voices=new ArrayList<>();if(store.isReady()) for(String id:SpeechHost.VOICES)
      voices.add(new Voice(id,RU,Voice.QUALITY_NORMAL,Voice.LATENCY_NORMAL,false,Collections.<String>emptySet()));return voices;}
  @Override public int onIsValidVoiceName(String voice){return SpeechHost.validVoice(voice)&&store.isReady()?TextToSpeech.SUCCESS:TextToSpeech.ERROR;}
- @Override public int onLoadVoice(String voice){return onIsValidVoiceName(voice);}
+ @Override public int onLoadVoice(String voice){
+    int status=onIsValidVoiceName(voice);
+    if(status!=TextToSpeech.SUCCESS)recordRejection(store.isReady()?TtsValidation.Failure.VOICE_UNAVAILABLE:TtsValidation.Failure.MODEL_NOT_READY);
+    return status;
+ }
+ private void recordRejection(TtsValidation.Failure failure){
+    try{diagnostics.recordTtsRejection(failure);}catch(RuntimeException ignored){}
+ }
+ private void reject(SynthesisCallback cb,int code,TtsValidation.Failure failure){
+    recordRejection(failure);cb.error(code);
+ }
  @Override protected void onStop(){stopEpoch.incrementAndGet();}
  @Override protected void onSynthesizeText(SynthesisRequest req,SynthesisCallback cb){
    final long epoch=stopEpoch.get();long test=-1;boolean monitoring=false;
    try {
-   if(!store.isReady()){cb.error(TextToSpeech.ERROR_NOT_INSTALLED_YET);return;}
-   String lang=req.getLanguage();
-   if(lang!=null&&!lang.isEmpty()&&onIsLanguageAvailable(lang,req.getCountry(),req.getVariant())<0){cb.error(TextToSpeech.ERROR_INVALID_REQUEST);return;}
    String voice=req.getVoiceName();if(voice==null||voice.isEmpty())voice=defaultVoice();
-   if(!SpeechHost.validVoice(voice)){cb.error(TextToSpeech.ERROR_INVALID_REQUEST);return;}
-   CharSequence seq=req.getCharSequenceText();if(seq==null||seq.length()>12000){cb.error(TextToSpeech.ERROR_INVALID_REQUEST);return;}
-   if(cb.start(44100,AudioFormat.ENCODING_PCM_16BIT,1)!=TextToSpeech.SUCCESS)return;
+   CharSequence seq=req.getCharSequenceText();
+   TtsValidation.Failure failure=TtsValidation.request(store.isReady(),req.getLanguage(),SpeechHost.validVoice(voice),seq);
+   if(failure!=null){reject(cb,failure==TtsValidation.Failure.MODEL_NOT_READY?TextToSpeech.ERROR_NOT_INSTALLED_YET:TextToSpeech.ERROR_INVALID_REQUEST,failure);return;}
+   if(cb.start(44100,AudioFormat.ENCODING_PCM_16BIT,1)!=TextToSpeech.SUCCESS){
+      if(epoch==stopEpoch.get())recordRejection(TtsValidation.Failure.CALLBACK_START);return;
+   }
     int pct=Math.max(10,Math.min(100,prefs().getInt("cpu_percent",50)));
     int threads=MainActivity.threadsForPercent(pct);
     float speed=Math.max(.8f,Math.min(1.2f,prefs().getFloat("speed",1f)*req.getSpeechRate()/100f));
     int q=Math.max(5,Math.min(16,prefs().getInt("steps",8)));int max=cb.getMaxBufferSize()&~1;
-    if(max<2){cb.error(TextToSpeech.ERROR_OUTPUT);return;}
+    if(max<2){reject(cb,TextToSpeech.ERROR_OUTPUT,TtsValidation.Failure.CALLBACK_BUFFER);return;}
     int mode=MainActivity.readMode(prefs());
     diagnostics.start();monitoring=true;
     final long id=diagnostics.beginTest(false,true,voice,q,speed,threads,mode);test=id;
@@ -50,7 +64,7 @@ public final class BlueService extends TextToSpeechService{
     if(ok&&frames[0]>0&&epoch==stopEpoch.get())diagnostics.finishTest(id,frames[0],44100);
     else {diagnostics.failTest(id,epoch!=stopEpoch.get()?"cancelled":frames[0]>0?"audio":"busy");if(epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);}
     test=-1;
-   }catch(Exception|LinkageError ex){if(test>=0)diagnostics.failTest(test,epoch==stopEpoch.get()?"model":"cancelled");if(epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);}
+   }catch(Exception|LinkageError ex){if(test>=0)diagnostics.failTest(test,epoch==stopEpoch.get()?"model":"cancelled");else if(epoch==stopEpoch.get())recordRejection(TtsValidation.Failure.BEFORE_SYNTHESIS);if(epoch==stopEpoch.get())cb.error(TextToSpeech.ERROR_SYNTHESIS);}
    finally{if(monitoring)diagnostics.stop();cb.done();}
  }
 }

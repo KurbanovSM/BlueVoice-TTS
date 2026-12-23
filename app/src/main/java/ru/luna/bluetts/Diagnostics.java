@@ -288,6 +288,12 @@ public final class Diagnostics implements AutoCloseable {
         finish(testId, 0, 0, result);
     }
 
+    /** Failed negotiation is visible even when synthesis never starts. Only enum labels persist. */
+    void recordTtsRejection(TtsValidation.Failure failure) {
+        long id = beginTestInternal("Режим: системный TTS | проверка запроса", SpeechHost.CPU);
+        finish(id, 0, 0, failure.label);
+    }
+
     private void finish(long id, long frames, int rate, String result) {
         long end = SystemClock.elapsedRealtime(), cpu = Process.getElapsedCpuTime();
         Battery b = readBattery(true);

@@ -22,7 +22,7 @@ rm -rf "$out" # A dedicated generated scratch directory; avoids stale class file
 mkdir -p "$out/generated" "$out/classes" "$out/dex" "$out/package/lib/arm64-v8a"
 "$bt/aapt2" compile --dir "$src/res" -o "$out/resources.zip"
 "$bt/aapt2" link -I "$platform" --manifest "$src/AndroidManifest.xml" --java "$out/generated" \
-  -A "$src/assets" -R "$out/resources.zip" -o "$out/base.apk"
+  -A "$src/assets" --auto-add-overlay -R "$out/resources.zip" -o "$out/base.apk"
 mapfile -d '' -t files < <(find "$src/java" "$app/engine/java" "$out/generated" -name '*.java' -print0)
 java -jar "$tools/ecj.jar" -source 1.8 -target 1.8 -encoding UTF-8 -proc:none \
   -bootclasspath "$platform:$bt/core-lambda-stubs.jar" -classpath "$tools/ort/classes.jar" \
