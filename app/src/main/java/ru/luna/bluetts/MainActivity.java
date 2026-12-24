@@ -98,7 +98,7 @@ public final class MainActivity extends Activity {
         model = new ModelStore(getApplicationContext());
         speech = SpeechHost.get(getApplicationContext());
         diagnostics = Diagnostics.get(getApplicationContext());
-        scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setFocusableInTouchMode(true);
+        scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setFocusableInTouchMode(true); scroll.setDescendantFocusability(android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         scroll.setBackgroundColor(PAPER);
         getWindow().setStatusBarColor(PAPER);
         getWindow().setNavigationBarColor(PAPER);

@@ -60,3 +60,6 @@
 - ECJ Android API 35 Java compile with final UI/runtime; JVM AcceleratorHostTest and TtsValidationTest pass: warm admission, speech waits for warm and reuses same engine, cancellation, bounded waits, unload after native return, no unsolicited rewarm, default Vulkan/selfcheck/fallback, no replay after PCM, common Russian locale aliases and validation.
 - Actual build reuses exactly the three verified binaries from the 0.1.5 APK (JNI SHA256 65cf96dd3669e1414149f920db19136e061f8cffaffbac42e83cc1199619affa) and unchanged model manifest. APK signed separately, package ru.luna.bluetts.v1, versionCode 8, 0.1.7-test.
 - Not verified: actual device UI, first warmed synthesis after preload, app-to-app Android TTS audio callback and continuity/thermal use on POCO. No claim of full Google TTS replacement across languages. No public release.
+
+## 0.1.8-test
+Изменены только адаптивная иконка, фокус/softInputMode главного экрана и версия. Проверка ECJ, подписи, совпадения package/сертификата и манифеста модели, байт-в-байт нативных библиотек. Фактическое появление/скрытие клавиатуры на POCO проверяет владелец.
