@@ -43,7 +43,7 @@ keytool -list -v -keystore "$ks" -storepass:file "$passfile" | grep -q 'FD:C5:AB
 else
   echo "Independent local build: cannot update the official signed APK" >&2
 fi
-apk="$app/build/BlueVoice-TTS-0.1.9-arm64.apk"
+apk="$app/build/BlueVoice-TTS-0.2.0-arm64.apk"
 "$bt/apksigner" sign --ks "$ks" --ks-pass "file:$passfile" \
   --ks-key-alias bluevoice --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
   --out "$apk" "$out/aligned.apk"

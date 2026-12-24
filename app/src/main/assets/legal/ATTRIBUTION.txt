@@ -1,4 +1,4 @@
-BlueVoice • независимая тестовая оболочка, не официальный выпуск MamboTTS/BlueTTS.
+BlueVoice • независимая Android-оболочка, не официальный выпуск MamboTTS/BlueTTS.
 MamboTTS, BlueTTS and PolyG2P: Maxim Melichov and contributors. See included licenses.
 https://github.com/maxmelichov/MamboTTS
 https://github.com/maxmelichov/BlueTTS
@@ -7,3 +7,28 @@ BlueV3 3.0.1: https://huggingface.co/notmax123/BlueV3-onnx
 Model and voice data are not bundled. On download LICENSES.md, LICENSE.OpenRAIL-M, polyg2p/NOTICE and polyg2p/LICENSE are copied alongside the weights. Users should consult the license for their model usage. Model voice assets: see upstream voice attribution/LibriTTS-R, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/.
 Model files are unmodified. Android glue code is independent; modifications to the upstream Rust CPU adapter are documented in engine/prepare.py.
 ONNX Runtime: Copyright Microsoft Corporation, MIT.
+
+Original BlueVoice Android code only (third-party copyrights and terms remain unchanged):
+MIT License
+
+Copyright (c) 2026 AniWorlds
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Use of the directly downloaded BlueV3 model remains subject to the included LICENSES.md and LICENSE.OpenRAIL-M, including section 5 and Attachment A. These are not superseded by MIT for the Android code.
