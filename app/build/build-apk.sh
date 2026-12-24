@@ -38,7 +38,11 @@ cp "$tools/ort/jni/arm64-v8a/"*.so "$out/package/lib/arm64-v8a/"
 ks="${BLUEVOICE_KEYSTORE:-$app/build/signing/bluevoice-v1-signing.p12}"
 passfile="${BLUEVOICE_PASSWORD_FILE:-$app/build/signing/bluevoice-v1-password.txt}"
 [ -s "$ks" ] && [ -s "$passfile" ] || { echo "Restore the backed-up BlueVoice signing key and password" >&2; exit 1; }
+if [ "${BLUEVOICE_LOCAL_BUILD:-0}" != 1 ]; then
 keytool -list -v -keystore "$ks" -storepass:file "$passfile" | grep -q 'FD:C5:AB:D7:09:48:86:47:FD:6B:53:3B:54:38:40:A9:22:CF:5E:8D:7D:A0:E7:52:15:99:E5:07:71:4D:3A:2E' || { echo "Wrong signing key" >&2; exit 1; }
+else
+  echo "Independent local build: cannot update the official signed APK" >&2
+fi
 apk="$app/build/BlueVoice-TTS-0.1.9-arm64.apk"
 "$bt/apksigner" sign --ks "$ks" --ks-pass "file:$passfile" \
   --ks-key-alias bluevoice --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \

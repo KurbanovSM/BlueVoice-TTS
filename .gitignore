@@ -72,3 +72,10 @@
 *.zip
 
 **/diagtests/**/classes/
+
+# Keep signing credentials and backup copies out of Git
+**/build/signing/
+**/build/signing-backup-verification/
+**/*signing-password*
+**/*password*.txt
+*.idsig
