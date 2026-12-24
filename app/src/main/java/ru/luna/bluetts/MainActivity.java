@@ -257,6 +257,8 @@ public final class MainActivity extends Activity {
         cpuLabel=label(engine,"",16);cpu=slider(engine,9,prefs.getInt("cpu_percent",50)/10-1,()->{settingsChanged();scheduleWarm();});
         label(engine,"CPU: ограничение по числу потоков, а не строгий процент загрузки.",13);
         gap(engine,8);warmSwitch=new Switch(this);warmSwitch.setText("Автопрогрев модели");warmSwitch.setTextSize(16);warmSwitch.setTextColor(NAVY);
+        warmSwitch.setThumbTintList(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_checked},new int[]{}},new int[]{0xffaeb9c4,BLUE,0xffe6edf2}));
+        warmSwitch.setTrackTintList(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_checked},new int[]{}},new int[]{0xffd5dde5,0xff87b9f1,0xffaab7c4}));
         warmSwitch.setChecked(prefs.getBoolean(AUTO_WARM,true));engine.addView(warmSwitch,new LinearLayout.LayoutParams(-1,dp(50)));
         warmSwitch.setOnCheckedChangeListener((b,on)->{
             prefs.edit().putBoolean(AUTO_WARM,on).apply();

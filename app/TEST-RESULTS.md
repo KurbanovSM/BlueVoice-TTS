@@ -63,3 +63,8 @@
 
 ## 0.1.8-test
 Изменены только адаптивная иконка, фокус/softInputMode главного экрана и версия. Проверка ECJ, подписи, совпадения package/сертификата и манифеста модели, байт-в-байт нативных библиотек. Фактическое появление/скрытие клавиатуры на POCO проверяет владелец.
+
+## 0.1.9-test
+- Reproduced old service crash with AOSP lifecycle-order JVM fixture: super.onCreate invokes onLoadLanguage; ModelStore was null. The exact former Java service throws NullPointerException. New service passes same fixture with ready/missing model, unsupported locale, 15 voices, selected voice and terminal callback. No actual device audio or binder test performed.
+- Full ECJ Android API 35 compile and signed APK verification passed; versionCode 10, ru.luna.bluetts.v1, certificate fdc5abd709488647fd6b533b543840a922cf5e8d7da0e7521599e507714d3a2e, all native libs and model manifest byte-identical to 0.1.8.
+- POCO acceptance: choose BlueVoice TTS as system default, return from settings and verify choice persists; StoryForge settings list should return 15 offline Russian voices, preview and chapter reading work. Also verify blue switch.

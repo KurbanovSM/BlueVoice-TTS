@@ -1,0 +1,5 @@
+# BlueVoice TTS 0.1.9 — согласовано
+- Исправить жизненный цикл Android TextToSpeechService: Android вызывает onLoadLanguage из super.onCreate до возврата; ModelStore, SpeechHost, Diagnostics должны быть созданы ранее. Для подготовленного движка список из 15 голосов и локаль доступны без ожидания прогрева; прогрев только после завершения системной инициализации, асинхронно.
+- Проверить синтетическую последовательность Android запуска службы с готовой и отсутствующей моделью, русской и неподдерживаемой локалью, получение голосов; оставить прежние callback и совместимость со стандартными клиентами Android TTS. Реальный HyperOS/StoryForge тест на устройстве обязателен.
+- Переключатель автопрогрева в синей палитре. Модель, настройки, иконка BV, пакет ru.luna.bluetts.v1 и сертификат прежние; 0.1.9-test versionCode 10, установка поверх 0.1.8.
+- Источник контракта жизненного цикла Android: https://android.googlesource.com/platform/frameworks/base/+/HEAD/core/java/android/speech/tts/TextToSpeechService.java

@@ -5,14 +5,21 @@ import java.util.*;import java.util.concurrent.atomic.AtomicLong;
 /** Android TTS service: asynchronous preload but synchronous callback delivery. */
 public final class BlueService extends TextToSpeechService{
  private ModelStore store;private SpeechHost host;private Diagnostics diagnostics;private final AtomicLong stopEpoch=new AtomicLong();
+ private volatile boolean frameworkReady=false;
  private static final Locale RU=new Locale("ru","RU");
- @Override public void onCreate(){super.onCreate();store=new ModelStore(this);host=SpeechHost.get(this);diagnostics=Diagnostics.get(this);maybeWarm();}
+ @Override public void onCreate(){
+    // TextToSpeechService.onCreate calls our onLoadLanguage synchronously.
+    // The service Context is already attached; initialize every dependency it
+    // can use BEFORE invoking that framework method. Defer GPU work until after.
+    store=new ModelStore(this);host=SpeechHost.get(this);diagnostics=Diagnostics.get(this);
+    super.onCreate();frameworkReady=true;maybeWarm();
+ }
  private SharedPreferences prefs(){return getSharedPreferences(MainActivity.SETTINGS,MODE_PRIVATE);}
  private int threads(){return MainActivity.threadsForPercent(Math.max(10,Math.min(100,prefs().getInt("cpu_percent",50))));}
  private void maybeWarm(){
     // No model/download or GPU work on the service's main/binder thread; an
     // incomplete install is a no-op, allowing the next language/voice load to retry.
-    if(prefs().getBoolean(SpeechHost.AUTO_WARM,true)&&store.isReady())
+    if(frameworkReady&&prefs().getBoolean(SpeechHost.AUTO_WARM,true)&&store.isReady())
         host.prewarm(threads(),MainActivity.readMode(prefs()),r->{});
  }
  private String defaultVoice(){String v=prefs().getString("voice","shira");return SpeechHost.validVoice(v)?v:"shira";}
@@ -58,7 +65,7 @@ public final class BlueService extends TextToSpeechService{
     recordRejection(failure);terminal.error(code);
  }
  @Override protected void onStop(){stopEpoch.incrementAndGet();}
- @Override public void onDestroy(){stopEpoch.incrementAndGet();super.onDestroy();}
+ @Override public void onDestroy(){frameworkReady=false;stopEpoch.incrementAndGet();super.onDestroy();}
  @Override protected void onSynthesizeText(SynthesisRequest req,SynthesisCallback cb){
    final long epoch=stopEpoch.get();long test=-1;boolean monitoring=false;
    final Terminal terminal=new Terminal(cb);
