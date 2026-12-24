@@ -14,7 +14,10 @@ final class TtsValidation {
         Failure(String label){this.label=label;}
     }
     static boolean russian(String language) {
-        return "rus".equalsIgnoreCase(language)||"ru".equalsIgnoreCase(language);
+        if(language==null)return false;
+        String locale=language.replace('_','-');
+        return "rus".equalsIgnoreCase(locale)||"ru".equalsIgnoreCase(locale)
+                ||"ru-RU".equalsIgnoreCase(locale)||"rus-RUS".equalsIgnoreCase(locale);
     }
     static Failure request(boolean modelReady,String language,boolean voiceValid,CharSequence text) {
         if(!modelReady)return Failure.MODEL_NOT_READY;

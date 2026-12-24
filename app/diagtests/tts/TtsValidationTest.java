@@ -9,6 +9,9 @@ public class TtsValidationTest {
     public static void main(String[] args) {
         check(null,true,"rus",true,"Тест");
         check(null,true,"RU",true,"Тест");
+        check(null,true,"ru-RU",true,"Тест");
+        check(null,true,"rus_RUS",true,"Тест");
+        check(LANGUAGE_UNAVAILABLE,true,"ru-fake",true,"Тест");
         check(null,true,"",true,"Тест");
         check(null,true,null,true,"Тест");
         check(MODEL_NOT_READY,false,"rus",true,"Тест");

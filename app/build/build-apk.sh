@@ -34,21 +34,14 @@ cp "$native" "$out/package/lib/arm64-v8a/libblue_android.so"
 cp "$tools/ort/jni/arm64-v8a/"*.so "$out/package/lib/arm64-v8a/"
 (cd "$out/package" && zip -q -0 -r "$out/base.apk" .)
 "$bt/zipalign" -P 16 -f 4 "$out/base.apk" "$out/aligned.apk"
-# Preserve your own signing credentials locally; never commit them.
-if [ -z "${BLUEVOICE_KEYSTORE_PASSWORD:-}" ]; then
-  read -rsp 'Local test keystore password (minimum 8 characters): ' BLUEVOICE_KEYSTORE_PASSWORD
-  printf '\n' >&2
-fi
-[ "${#BLUEVOICE_KEYSTORE_PASSWORD}" -ge 8 ] || { echo 'A keystore password of at least 8 characters is required.' >&2; exit 1; }
-export BLUEVOICE_KEYSTORE_PASSWORD
-ks="$app/build/blue-test.keystore"
-if [ ! -f "$ks" ]; then
-  keytool -genkeypair -keystore "$ks" -storetype PKCS12 -storepass:env BLUEVOICE_KEYSTORE_PASSWORD -keypass:env BLUEVOICE_KEYSTORE_PASSWORD \
-    -alias blue-test -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=BlueVoice local test'
-fi
-apk="$app/build/BlueVoice-arm64.apk"
-"$bt/apksigner" sign --ks "$ks" --ks-pass env:BLUEVOICE_KEYSTORE_PASSWORD --key-pass env:BLUEVOICE_KEYSTORE_PASSWORD \
-  --ks-key-alias blue-test --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+# Require the original v1 signing key for every subsequent update, never generate a replacement silently.
+ks="${BLUEVOICE_KEYSTORE:-$app/build/signing/bluevoice-v1-signing.p12}"
+passfile="${BLUEVOICE_PASSWORD_FILE:-$app/build/signing/bluevoice-v1-password.txt}"
+[ -s "$ks" ] && [ -s "$passfile" ] || { echo "Restore the backed-up BlueVoice signing key and password" >&2; exit 1; }
+keytool -list -v -keystore "$ks" -storepass:file "$passfile" | grep -q 'FD:C5:AB:D7:09:48:86:47:FD:6B:53:3B:54:38:40:A9:22:CF:5E:8D:7D:A0:E7:52:15:99:E5:07:71:4D:3A:2E' || { echo "Wrong signing key" >&2; exit 1; }
+apk="$app/build/BlueVoice-TTS-0.1.7-arm64.apk"
+"$bt/apksigner" sign --ks "$ks" --ks-pass "file:$passfile" \
+  --ks-key-alias bluevoice --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
   --out "$apk" "$out/aligned.apk"
 "$bt/apksigner" verify --verbose --print-certs "$apk"
 "$bt/zipalign" -c -P 16 4 "$apk"

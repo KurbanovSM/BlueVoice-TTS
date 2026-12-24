@@ -3,17 +3,28 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** One model per process, for both system clients and studio. Offline synthesis path only. */
 public final class SpeechHost {
-    public static final int CPU=0, NNAPI=1, VULKAN=2;
+    public static final int CPU=0, NNAPI=1, VULKAN=2, DEFAULT_MODE=VULKAN;
+    public static final String AUTO_WARM="auto_warm";
     private static volatile SpeechHost instance;
     public static SpeechHost get(Context c){SpeechHost h=instance;if(h==null)synchronized(SpeechHost.class){if(instance==null)instance=new SpeechHost(c.getApplicationContext());h=instance;}return h;}
-    private final ModelStore store;private final VulkanGuard guard;private Engine engine;private int lastThreads;
-    private int lastRequested=-1,lastEffective=-1; private String fallbackOverride="";
-    private final AtomicBoolean busy=new AtomicBoolean();private final AtomicLong generation=new AtomicLong();
+    private final ModelStore store;private final VulkanGuard guard;private Engine engine;
+    private volatile int lastThreads,lastRequested=-1,lastEffective=-1; private String fallbackOverride="";
+    // The short state lock is never held while JNI, filesystem IO, a PCM sink or
+    // a user callback is running. It serializes admission, not computation.
+    private final Object work=new Object();
+    private volatile boolean speaking,warming,unloading,loaded,retryNeeded,manualUnloaded;
+    private int waitingSpeech;
+    private volatile int failedWarmThreads,failedWarmMode=-1;
+    private final List<Runnable> unloadCallbacks=new ArrayList<>();
+    private final AtomicLong generation=new AtomicLong();
+    private static final long WARM_WAIT_MS=60_000L;
     private SpeechHost(Context c){
         store=new ModelStore(c);
         SharedPreferences p=c.getSharedPreferences("blue_vulkan_guard",Context.MODE_PRIVATE);
@@ -24,11 +35,84 @@ public final class SpeechHost {
         });
     }
     public boolean vulkanBlocked(){return guard.blocked();}
-    public boolean retryVulkan(){return guard.retry();}
+    public boolean retryVulkan(){
+        boolean ok=guard.retry();
+        if(ok){retryNeeded=true;failedWarmMode=-1;}
+        return ok;
+    }
+    public boolean isLoaded(){return loaded;}
+    public boolean isWarming(){return warming;}
+    public boolean isSpeaking(){return speaking;}
+    public boolean isUnloading(){return unloading;}
+    public boolean isBusy(){return speaking||warming||unloading;}
+    /** A manual unload stays unloaded until an explicit speech request. */
+    public boolean isManualUnloaded(){return manualUnloaded;}
+    private boolean matches(int threads,int mode){
+        return loaded&&lastThreads==threads&&lastRequested==mode&&!(mode==VULKAN&&retryNeeded);
+    }
+    /** Returns true only if a background load was admitted. No audio is produced.
+     * Report callback is delivered on the worker, after warming becomes false.
+     * Repeated requests for an already resident model are no-ops.
+     */
+    public boolean prewarm(int threads,int mode,Consumer<RunReport> report){
+        if(threads<1||threads>8)throw new IllegalArgumentException("Число потоков: 1–8");
+        final int requested=safeMode(mode);final long epoch;
+        synchronized(work){
+            if(warming||speaking||unloading||waitingSpeech>0||manualUnloaded||matches(threads,requested)
+                    ||(failedWarmThreads==threads&&failedWarmMode==requested))return false;
+            warming=true;epoch=generation.get();
+        }
+        try {
+            new Thread(()->{
+                RunReport result=notRun(requested);
+                Timing timing=new Timing(); ModeChoice choice=null;
+                BooleanSupplier stopped=()->epoch!=generation.get();
+                try{
+                    if(store.isReady()&&!stopped.getAsBoolean()){
+                        choice=chooseMode(requested);
+                        ensureEngine(threads,requested,choice,timing,stopped,r->{});
+                        if(stopped.getAsBoolean()){releaseLocked();}
+                        else result=withTiming(readReport(requested,-1,null),timing,false);
+                    }
+                }catch(Exception|LinkageError failure){
+                    // A failed warm-up must leave the app usable for a later explicit request.
+                    try{releaseLocked();}catch(RuntimeException|LinkageError ignored){}
+                    failedWarmThreads=threads;failedWarmMode=requested;
+                    result=withTiming(new RunReport(requested,"UNKNOWN","load_failed","","",-1),timing,false);
+                }finally{
+                    if(choice!=null&&choice.marked)guard.finish();
+                    synchronized(work){warming=false;work.notifyAll();}
+                }
+                if(report!=null)try{report.accept(result);}catch(RuntimeException ignored){}
+            },"BlueVoice-prewarm").start();
+        }catch(RuntimeException|Error failure){
+            synchronized(work){warming=false;work.notifyAll();}
+            throw failure;
+        }
+        return true;
+    }
+    private boolean admitSpeech(BooleanSupplier stopped)throws InterruptedException{
+        final long deadline=System.nanoTime()+WARM_WAIT_MS*1_000_000L;
+        synchronized(work){
+            waitingSpeech++;
+            try{
+                while((warming||unloading)&&!stopped.getAsBoolean()){
+                    long remaining=(deadline-System.nanoTime())/1_000_000L;
+                    if(remaining<=0)return false;
+                    work.wait(Math.min(remaining,100L));
+                }
+                if(speaking||stopped.getAsBoolean())return false;
+                speaking=true;manualUnloaded=false;failedWarmMode=-1;return true;
+            }finally{waitingSpeech--;}
+        }
+    }
+    private void finishSpeech(){
+        synchronized(work){speaking=false;work.notifyAll();}
+    }
     public static final String[] VOICES={"shira","maya","lily","emma","sara","noa","tamar","yael","adam","ariel","daniel","david","ethan","jonathan","michael"};
     public static boolean validVoice(String name){for(String v:VOICES)if(v.equals(name))return true;return false;}
-    public static int safeMode(int value){return value>=CPU&&value<=VULKAN?value:CPU;}
-    public static String modeName(int mode){return mode==VULKAN?"Vulkan GPU (эксперимент)":mode==NNAPI?"NNAPI (эксперимент)":"CPU";}
+    public static int safeMode(int value){return value>=CPU&&value<=VULKAN?value:DEFAULT_MODE;}
+    public static String modeName(int mode){return mode==VULKAN?"Vulkan GPU":mode==NNAPI?"NNAPI (эксперимент)":"CPU";}
     public static final class RunReport {
         public final boolean requested;
         public final int mode;
@@ -87,44 +171,29 @@ public final class SpeechHost {
         }
     }
     public boolean speak(String text,String voice,int steps,float speed,int threads,Engine.Callback callback) throws Exception {
-        return speak(text,voice,steps,speed,threads,CPU,()->false,r->{},callback);
+        return speak(text,voice,steps,speed,threads,DEFAULT_MODE,()->false,r->{},callback);
     }
     public boolean speak(String text,String voice,int steps,float speed,int threads,BooleanSupplier cancelled,Engine.Callback callback) throws Exception {
-        return speak(text,voice,steps,speed,threads,CPU,cancelled,r->{},callback);
+        return speak(text,voice,steps,speed,threads,DEFAULT_MODE,cancelled,r->{},callback);
     }
     public boolean speak(String text,String voice,int steps,float speed,int threads,boolean accelerator,BooleanSupplier cancelled,Consumer<RunReport> report,Engine.Callback callback) throws Exception {
         return speak(text,voice,steps,speed,threads,accelerator?NNAPI:CPU,cancelled,report,callback);
     }
     public boolean speak(String text,String voice,int steps,float speed,int threads,int mode,BooleanSupplier cancelled,Consumer<RunReport> report,Engine.Callback callback) throws Exception {
         if(text==null||text.trim().isEmpty()||text.length()>12000)throw new IllegalArgumentException("Для теста введите от 1 до 12 000 символов");
-        if(!validVoice(voice)||steps<5||steps>16||!(speed>=.8f&&speed<=1.2f)||threads<1)throw new IllegalArgumentException("Неверные параметры озвучки");
-        final int requested=safeMode(mode);final long epoch=generation.get();if(!busy.compareAndSet(false,true)){report.accept(notRun(requested));return false;}
+        if(!validVoice(voice)||steps<5||steps>16||!(speed>=.8f&&speed<=1.2f)||threads<1||threads>8)throw new IllegalArgumentException("Неверные параметры озвучки");
+        final int requested=safeMode(mode);final long epoch=generation.get();
         final BooleanSupplier stopped=()->epoch!=generation.get()||cancelled.getAsBoolean();
+        if(!admitSpeech(stopped)){report.accept(notRun(requested));return false;}
         final AtomicBoolean outputStarted=new AtomicBoolean();
-        boolean marked=false;
+        ModeChoice choice=null;
         Timing timing=new Timing();
         boolean initialPublished=false;
-        try{synchronized(this){
+        try{
             if(!store.isReady())throw new IllegalStateException("Сначала скачайте модель в BlueVoice");
             if(stopped.getAsBoolean()){report.accept(notRun(requested));return false;}
-            int effective=requested; String guardReason="";
-            if(requested==VULKAN) {
-                VulkanGuard.Start g=guard.begin();
-                if(g==VulkanGuard.Start.OK)marked=true;
-                else {effective=CPU;guardReason=g==VulkanGuard.Start.BLOCKED?"gpu_guard_blocked":"gpu_guard_storage_error";}
-            }
-            if(engine==null||lastThreads!=threads||lastRequested!=requested||lastEffective!=effective){
-                timing.cache="cold"; releaseLocked();lastThreads=threads;lastRequested=requested;lastEffective=effective;fallbackOverride=guardReason;
-                try { engine=timedLoad(threads,effective,timing); }
-                catch(Exception|LinkageError failure) {
-                    if(effective==CPU||stopped.getAsBoolean())throw failure;
-                    fallbackOverride=requested==VULKAN?"gpu_load_failed":"load_failed";
-                    report.accept(new RunReport(requested,"UNKNOWN",fallbackOverride,"","",-1));
-                    engine=timedLoad(threads,CPU,timing);
-                }
-            }
-            if(timing.loadAttempts==0)timing.cache="warm";
-            if(!guardReason.isEmpty())fallbackOverride=guardReason;
+            choice=chooseMode(requested);
+            ensureEngine(threads,requested,choice,timing,stopped,report);
             RunReport initial=readReport(requested,-1,null);long beforeFlows=initial.totalFlows;
             report.accept(withTiming(readReport(requested,beforeFlows,null),timing,false));initialPublished=true;
             if(stopped.getAsBoolean())return false;
@@ -134,17 +203,46 @@ public final class SpeechHost {
             } catch(Exception|LinkageError failure) {
                 // Replaying is forbidden if the sink has received even one fragment.
                 RunReport previous=readReport(requested,beforeFlows,null); report.accept(previous);
-                if(effective==CPU||!fallbackOverride.isEmpty()||"CPU".equals(previous.provider)||outputStarted.get()
+                if(choice.effective==CPU||!fallbackOverride.isEmpty()||"CPU".equals(previous.provider)||outputStarted.get()
                         ||stopped.getAsBoolean()||failure instanceof InterruptedException||Thread.currentThread().isInterrupted())throw failure;
                 priorFallback=previous;
                 releaseLocked();timing.nativeStarted.set(false);fallbackOverride=requested==VULKAN?"gpu_runtime_failed_before_pcm":"runtime_failed_before_pcm";
-                report.accept(new RunReport(requested,"UNKNOWN",fallbackOverride,"",previous.vulkanDetails,beforeFlows));
+                report.accept(new RunReport(requested,"UNKNOWN",fallbackOverride,"","",-1));
                 if(stopped.getAsBoolean())return false;
-                engine=timedLoad(threads,CPU,timing);
+                loadInto(threads,CPU,timing);
                 report.accept(withTiming(readReport(requested,beforeFlows,priorFallback),timing,false));
                 return run(text,voice,steps,speed,stopped,outputStarted,callback,timing);
             } finally { report.accept(withTiming(readReport(requested,beforeFlows,priorFallback),timing,true)); }
-        }}catch(Exception|LinkageError failure){if(!initialPublished&&timing.loadAttempts>0)report.accept(withTiming(readReport(requested,-1,null),timing,false));throw failure;}finally{if(marked)guard.finish();busy.set(false);}
+        }catch(Exception|LinkageError failure){if(!initialPublished&&timing.loadAttempts>0)report.accept(withTiming(readReport(requested,-1,null),timing,false));throw failure;}
+        finally{if(choice!=null&&choice.marked)guard.finish();finishSpeech();}
+    }
+    private static final class ModeChoice {
+        final int effective;final String reason;final boolean marked;
+        ModeChoice(int effective,String reason,boolean marked){this.effective=effective;this.reason=reason;this.marked=marked;}
+    }
+    private ModeChoice chooseMode(int requested){
+        if(requested!=VULKAN)return new ModeChoice(requested,"",false);
+        VulkanGuard.Start g=guard.begin();
+        if(g==VulkanGuard.Start.OK)return new ModeChoice(requested,"",true);
+        return new ModeChoice(CPU,g==VulkanGuard.Start.BLOCKED?"gpu_guard_blocked":"gpu_guard_storage_error",false);
+    }
+    private void ensureEngine(int threads,int requested,ModeChoice choice,Timing timing,BooleanSupplier stopped,Consumer<RunReport> report){
+        if(engine==null||lastThreads!=threads||lastRequested!=requested||lastEffective!=choice.effective||(requested==VULKAN&&retryNeeded)){
+            timing.cache="cold";releaseLocked();lastThreads=threads;lastRequested=requested;lastEffective=choice.effective;fallbackOverride=choice.reason;
+            if(requested==VULKAN)retryNeeded=false;
+            try { loadInto(threads,choice.effective,timing); }
+            catch(RuntimeException|LinkageError failure) {
+                if(choice.effective==CPU||stopped.getAsBoolean())throw failure;
+                fallbackOverride=requested==VULKAN?"gpu_load_failed":"load_failed";
+                report.accept(new RunReport(requested,"UNKNOWN",fallbackOverride,"","",-1));
+                loadInto(threads,CPU,timing);
+            }
+        }
+        if(timing.loadAttempts==0)timing.cache="warm";
+        if(!choice.reason.isEmpty())fallbackOverride=choice.reason;
+    }
+    private void loadInto(int threads,int mode,Timing timing){
+        engine=timedLoad(threads,mode,timing);loaded=true;
     }
     private static final class Timing {final AtomicBoolean nativeStarted=new AtomicBoolean();long loadNs;int loadAttempts;String cache="н/д";}
     private Engine timedLoad(int threads,int mode,Timing timing) {
@@ -171,7 +269,39 @@ public final class SpeechHost {
         if(!fallbackOverride.isEmpty())reason=fallbackOverride;
         return new RunReport(requested,provider,reason,details,vulkan,beforeFlows);
     }
-    public void cancel(){generation.incrementAndGet();}
-    private void releaseLocked(){if(engine!=null){engine.release();engine=null;}fallbackOverride="";}
-    public void unload(){cancel();synchronized(this){releaseLocked();}}
+    public void cancel(){generation.incrementAndGet();synchronized(work){work.notifyAll();}}
+    private void releaseLocked(){
+        loaded=false;
+        try{if(engine!=null)engine.release();}
+        finally{engine=null;fallbackOverride="";}
+    }
+    /** Cancel and release after JNI returns; never block Activity or TTS main thread. */
+    public void unload(){unload(null);}
+    public void unload(Runnable completion){
+        synchronized(work){
+            manualUnloaded=true;
+            if(completion!=null)unloadCallbacks.add(completion);
+            if(unloading)return;
+            unloading=true;generation.incrementAndGet();work.notifyAll();
+        }
+        try{
+            new Thread(()->{
+                boolean interrupted=false;
+                try{
+                    synchronized(work){
+                        while(warming||speaking)try{work.wait();}catch(InterruptedException e){interrupted=true;}
+                    }
+                    releaseLocked();
+                }finally{
+                    final List<Runnable> callbacks;
+                    synchronized(work){unloading=false;callbacks=new ArrayList<>(unloadCallbacks);unloadCallbacks.clear();work.notifyAll();}
+                    for(Runnable r:callbacks)try{r.run();}catch(RuntimeException ignored){}
+                    if(interrupted)Thread.currentThread().interrupt();
+                }
+            },"BlueVoice-unload").start();
+        }catch(RuntimeException|Error failure){
+            synchronized(work){unloading=false;unloadCallbacks.clear();work.notifyAll();}
+            throw failure;
+        }
+    }
 }
