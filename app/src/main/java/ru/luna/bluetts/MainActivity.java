@@ -92,6 +92,11 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        SharedPreferences guard=getSharedPreferences(EngineCrashGuard.PREFS,MODE_PRIVATE);
+        if(EngineCrashGuard.safeMode(guard)){
+            showRecovery(guard);
+            return;
+        }
         prefs = getSharedPreferences(SETTINGS, MODE_PRIVATE);
         model = new ModelStore(getApplicationContext());
         speech = SpeechHost.get(getApplicationContext());
@@ -314,17 +319,39 @@ public final class MainActivity extends Activity {
             catch(android.content.ActivityNotFoundException ignored){android.widget.Toast.makeText(this,"Откройте настройки синтеза речи Android",android.widget.Toast.LENGTH_LONG).show();}
         }
     }
+    private void showRecovery(SharedPreferences guard) {
+        ScrollView page=new ScrollView(this);
+        page.setBackgroundColor(PAPER);
+        LinearLayout content=panel();
+        page.addView(content);
+        LinearLayout c=card(content);
+        heading(c,"BlueVoice · Безопасный запуск");
+        label(c,"Работа приложения дважды прервалась. Озвучка приостановлена. Скачанные файлы сохранены.",16);
+        String report=EngineCrashGuard.report(guard);
+        TextView details=label(c,report,14);
+        details.setTextIsSelectable(true);
+        if(!report.isEmpty())primary(c,"Поделиться отчётом об ошибке",()->shareReport(report));
+        label(c,"Можно открыть приложение без автопрогрева. Чтобы снова включить озвучку, нажмите «Озвучить и воспроизвести» на главном экране.",14);
+        button(c,"Открыть без автопрогрева",()->{
+            if(EngineCrashGuard.retry(guard))recreate();
+            else android.widget.Toast.makeText(this,"Не удалось сохранить состояние. Проверьте свободное место.",android.widget.Toast.LENGTH_LONG).show();
+        });
+        setContentView(page);
+    }
+    private void shareReport(String report) {
+        Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report);
+        try{startActivity(Intent.createChooser(send,"Поделиться отчётом"));}
+        catch(android.content.ActivityNotFoundException e){
+            android.widget.Toast.makeText(this,"Нет приложения для отправки отчёта.",android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
     private void buildDiagnostics() {
         header(diagnosticPage,"Диагностика","Расширенная информация",this::showSettings);
         LinearLayout c=card(diagnosticPage);
         label(c,"Замеры синтеза и устройства. Исходный текст не записывается в журнал.",14);
         diagnosticStatus=label(c,"",14);diagnosticText=label(c,"",14);diagnosticText.setTextIsSelectable(true);
         String report=EngineCrashGuard.report(getSharedPreferences(EngineCrashGuard.PREFS,MODE_PRIVATE));
-        if(!report.isEmpty())button(c,"Поделиться отчётом об ошибке",()->{
-            Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report);
-            try{startActivity(Intent.createChooser(send,"Поделиться отчётом"));}
-            catch(android.content.ActivityNotFoundException e){diagnosticStatus.setText("Нет приложения для отправки отчёта.");}
-        });
+        if(!report.isEmpty())button(c,"Поделиться отчётом об ошибке",()->shareReport(report));
         test=primary(c,"Тест контрольного текста (без звука)",()->synthesize(true));
         diagnosticStop=button(c,"Остановить / отменить",this::requestStop);
         button(c,"Экспортировать локальный журнал",this::chooseExport);
@@ -651,7 +678,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
         super.onActivityResult(requestCode,resultCode,data);
-        if(requestCode!=EXPORT_REQUEST||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
+        if(!uiReady||requestCode!=EXPORT_REQUEST||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
         Uri uri=data.getData();
         worker.execute(() -> {
             try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")) {
@@ -660,10 +687,10 @@ public final class MainActivity extends Activity {
             } catch(Exception e){post(() -> android.widget.Toast.makeText(this,"Ошибка сохранения журнала",android.widget.Toast.LENGTH_SHORT).show());}
         });
     }
-    @Override protected void onStart() { super.onStart(); diagnostics.start(); }
-    @Override protected void onResume() { super.onResume(); speech.checkIdleDeadline(); resumed=true;warmingRequested=false;ui.removeCallbacks(tick);ui.post(tick);refreshModel();refreshDownload();refreshButtons(); }
+    @Override protected void onStart() { super.onStart(); if(uiReady)diagnostics.start(); }
+    @Override protected void onResume() { super.onResume(); if(!uiReady)return; speech.checkIdleDeadline(); resumed=true;warmingRequested=false;ui.removeCallbacks(tick);ui.post(tick);refreshModel();refreshDownload();refreshButtons(); }
     @Override protected void onPause() { resumed=false;warmScheduled=false;ui.removeCallbacks(tick);ui.removeCallbacks(changeWarm);super.onPause(); }
-    @Override protected void onStop() { requestStopLocal();diagnostics.stop();super.onStop(); }
+    @Override protected void onStop() { requestStopLocal();if(uiReady)diagnostics.stop();super.onStop(); }
     @Override protected void onDestroy() {
         requestStopLocal();destroyed=true;ui.removeCallbacksAndMessages(null);
         worker.shutdown();super.onDestroy();

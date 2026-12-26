@@ -8,7 +8,7 @@ trap 'rm -rf "$out"' EXIT
 compiler=(java -jar "${ECJ_JAR:-../tools/ecj.jar}" -1.8 -nowarn -proc:none)
 "${compiler[@]}" -d "$out/host" diagtests/accelerator-host/*.java \
   "$src"/{IdleScheduler,ModelMemoryPolicy,EngineCrashGuard,SpeechHost,StageTimings,VulkanGuard,PcmPipeline}.java
-for suite in IdleUnloadTest RecoveryTest CrashReportTest AcceleratorHostTest; do
+for suite in IdleUnloadTest RecoveryTest CrashReportTest SafeLaunchTest AcceleratorHostTest; do
   java -cp "$out/host" "ru.luna.bluetts.$suite"
 done
 mapfile -d '' -t fixtures < <(find diagtests/tts-lifecycle -name '*.java' -print0)

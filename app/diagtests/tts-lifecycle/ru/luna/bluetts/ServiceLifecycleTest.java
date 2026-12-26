@@ -29,6 +29,18 @@ public final class ServiceLifecycleTest {
   Sink no=new Sink();missing.onSynthesizeText(new SynthesisRequest("maya","rus","Test"),no);check(no.starts==0&&no.errors==1&&no.dones==1,"missing model terminal callback");
   missing.onDestroy();
   ModelStore.ready=true;TextToSpeechService.defaultLanguage="eng";new BlueService().onCreate();check(TextToSpeechService.bootResult==TextToSpeech.LANG_NOT_SUPPORTED,"unsupported device locale does not crash");
+  TextToSpeechService.defaultLanguage="rus";
+  int beforeRecovery=SpeechHost.warmCount;
+  EngineCrashGuard.recovering=true;
+  BlueService recovery=new BlueService();recovery.onCreate();
+  check(recovery.onGetVoices().isEmpty()&&recovery.onLoadVoice("maya")==TextToSpeech.ERROR,"no voices during recovery");
+  Sink blocked=new Sink();recovery.onSynthesizeText(new SynthesisRequest("maya","rus","Test"),blocked);
+  check(blocked.starts==0&&blocked.errors==1&&blocked.dones==1,"recovery terminal callback");
+  SpeechHost.blocked=true;EngineCrashGuard.recovering=false;
+  check(recovery.onGetVoices().size()==15&&SpeechHost.warmCount==beforeRecovery,"bound service after recovery");
+  SpeechHost.blocked=false;recovery.onLoadVoice("maya");
+  check(SpeechHost.warmCount==beforeRecovery+1,"bound service after verification");
+  recovery.onDestroy();
   check(SpeechHost.reservations==0,"all requests released");
   System.out.println("PASS: AOSP synchronous onLoadLanguage during super.onCreate, ready/missing model, unsupported locale, 15 voices, selected voice and terminal callback. No real device audio.");
  }

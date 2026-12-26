@@ -11,15 +11,24 @@ public final class BlueService extends TextToSpeechService{
     // TextToSpeechService.onCreate calls our onLoadLanguage synchronously.
     // The service Context is already attached; initialize every dependency it
     // can use BEFORE invoking that framework method. Defer GPU work until after.
-    store=new ModelStore(this);host=SpeechHost.get(this);diagnostics=Diagnostics.get(this);
+    ensureHost();
     super.onCreate();frameworkReady=true;maybeWarm();
+ }
+ // A client may remain bound while the user leaves recovery. Retry lazily.
+ private synchronized boolean ensureHost(){
+    if(host!=null)return true;
+    if(EngineCrashGuard.safeMode(getSharedPreferences(EngineCrashGuard.PREFS,MODE_PRIVATE)))return false;
+    store=new ModelStore(this);
+    diagnostics=Diagnostics.get(this);
+    host=SpeechHost.get(this);
+    return true;
  }
  private SharedPreferences prefs(){return getSharedPreferences(MainActivity.SETTINGS,MODE_PRIVATE);}
  private int threads(){return MainActivity.threadsForPercent(Math.max(10,Math.min(100,prefs().getInt("cpu_percent",50))));}
  private void maybeWarm(){
     // No model/download or GPU work on the service's main/binder thread; an
     // incomplete install is a no-op, allowing the next language/voice load to retry.
-    if(frameworkReady&&!host.paused()&&store.isReady())
+    if(frameworkReady&&ensureHost()&&!host.paused()&&store.isReady())
         host.prewarm(threads(),MainActivity.readMode(prefs()),r->{});
  }
  private String defaultVoice(){String v=prefs().getString("voice","shira");return SpeechHost.validVoice(v)?v:"shira";}
@@ -27,7 +36,7 @@ public final class BlueService extends TextToSpeechService{
  @Override protected String[] onGetLanguage(){return new String[]{"rus","RUS",""};}
  @Override protected int onIsLanguageAvailable(String lang,String country,String variant){
     if(!TtsValidation.russian(lang))return TextToSpeech.LANG_NOT_SUPPORTED;
-    if(!store.isReady())return TextToSpeech.LANG_MISSING_DATA;
+    if(!ensureHost()||!store.isReady())return TextToSpeech.LANG_MISSING_DATA;
     return country!=null&&(country.equalsIgnoreCase("rus")||country.equalsIgnoreCase("ru"))?TextToSpeech.LANG_COUNTRY_AVAILABLE:TextToSpeech.LANG_AVAILABLE;
  }
  @Override protected int onLoadLanguage(String l,String c,String v){
@@ -37,20 +46,22 @@ public final class BlueService extends TextToSpeechService{
     return status;
  }
  @Override public String onGetDefaultVoiceNameFor(String l,String c,String v){return onIsLanguageAvailable(l,c,v)>=0?defaultVoice():null;}
- @Override public List<Voice> onGetVoices(){List<Voice> voices=new ArrayList<>();if(store.isReady()) for(String id:SpeechHost.VOICES)
+ @Override public List<Voice> onGetVoices(){List<Voice> voices=new ArrayList<>();if(ensureHost()&&store.isReady()) for(String id:SpeechHost.VOICES)
      voices.add(new Voice(id,RU,Voice.QUALITY_NORMAL,Voice.LATENCY_NORMAL,false,Collections.<String>emptySet()));return voices;}
  @Override public int onIsValidVoiceName(String voice){
     // Accept the Android Russian language alias as the configured default,
     // but do not substitute unrelated/custom unknown named voices.
-    return voice!=null&&!voice.isEmpty()&&SpeechHost.validVoice(resolveVoice(voice))&&store.isReady()?TextToSpeech.SUCCESS:TextToSpeech.ERROR;
+    return ensureHost()&&voice!=null&&!voice.isEmpty()&&SpeechHost.validVoice(resolveVoice(voice))&&store.isReady()?TextToSpeech.SUCCESS:TextToSpeech.ERROR;
  }
  @Override public int onLoadVoice(String voice){
+    if(!ensureHost())return TextToSpeech.ERROR;
     int status=onIsValidVoiceName(voice);
     if(status!=TextToSpeech.SUCCESS)recordRejection(store.isReady()?TtsValidation.Failure.VOICE_UNAVAILABLE:TtsValidation.Failure.MODEL_NOT_READY);
     else maybeWarm();
     return status;
  }
  private void recordRejection(TtsValidation.Failure failure){
+    if(diagnostics==null)return;
     try{diagnostics.recordTtsRejection(failure);}catch(RuntimeException ignored){}
  }
  /** Android requires done once, including after a reported error.
@@ -69,6 +80,10 @@ public final class BlueService extends TextToSpeechService{
  @Override protected void onSynthesizeText(SynthesisRequest req,SynthesisCallback cb){
    final long epoch=stopEpoch.get();long test=-1;boolean monitoring=false;
    final Terminal terminal=new Terminal(cb);
+   if(!ensureHost()){
+       try{terminal.error(TextToSpeech.ERROR_SYNTHESIS);}finally{terminal.done();}
+       return;
+   }
    final Runnable release=host.reserveSpeech();
    final long[] frames={0};final boolean[] outputRejected={false};
    try {

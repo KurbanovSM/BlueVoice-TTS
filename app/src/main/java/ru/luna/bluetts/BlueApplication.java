@@ -38,7 +38,7 @@ public final class BlueApplication extends Application {
                 case ApplicationExitInfo.REASON_CRASH_NATIVE: reason = "Native"; break;
                 case ApplicationExitInfo.REASON_ANR: reason = "ANR"; break;
                 case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: reason = "Сбой запуска"; break;
-                default: return null;
+                default: reason = null; // Known exit without a confirmed crash.
             }
             return new EngineCrashGuard.Exit(info.getTimestamp(), reason, info.getStatus());
         }
