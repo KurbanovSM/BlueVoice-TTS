@@ -332,7 +332,7 @@ public final class MainActivity extends Activity {
         if(!uiReady)return;warmingRequested=false;warmScheduled=true;ui.removeCallbacks(changeWarm);ui.postDelayed(changeWarm,500);
     }
     private void maybeWarm(boolean forced){
-        if(!uiReady||destroyed||!resumed||manualUnload||speech.isManualUnloaded()||!prefs.getBoolean(AUTO_WARM,true)||!model.isReady()
+        if(speech.paused()||!uiReady||destroyed||!resumed||manualUnload||speech.isManualUnloaded()||!prefs.getBoolean(AUTO_WARM,true)||!model.isReady()
                 ||DownloadService.snapshot().active()||busy||speech.isBusy()||speech.isUnloading()||(!forced&&(warmingRequested||warmScheduled)))return;
         int th=threadsForPercent(prefs.getInt("cpu_percent",50));
         int mode=readMode(prefs);
@@ -400,6 +400,7 @@ public final class MainActivity extends Activity {
         boolean ready=model.isReady();
         String shortStatus=!ready?"Модель не установлена":speech.isUnloading()?"Выгружается…":speech.isWarming()
                 ?"Модель готовится…":speech.isLoaded()?"Движок в памяти":"Модель установлена";
+        if(ready&&speech.paused()&&!speech.isBusy())shortStatus=speech.recoveryNotice();
         modelStatus.setText(shortStatus+(!ready?String.format(Locale.forLanguageTag("ru")," · %.1f МБ для загрузки",model.downloadBytes()/1_000_000.0):"\nОзвучивание без интернета."));
         homeModelStatus.setText(shortStatus);homeModelStatus.setTextColor(ready&&!speech.isWarming()&&!speech.isUnloading()?SUCCESS:MUTED);
     }

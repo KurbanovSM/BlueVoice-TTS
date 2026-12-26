@@ -19,7 +19,7 @@ public final class BlueService extends TextToSpeechService{
  private void maybeWarm(){
     // No model/download or GPU work on the service's main/binder thread; an
     // incomplete install is a no-op, allowing the next language/voice load to retry.
-    if(frameworkReady&&prefs().getBoolean(SpeechHost.AUTO_WARM,true)&&store.isReady())
+    if(frameworkReady&&!host.paused()&&prefs().getBoolean(SpeechHost.AUTO_WARM,true)&&store.isReady())
         host.prewarm(threads(),MainActivity.readMode(prefs()),r->{});
  }
  private String defaultVoice(){String v=prefs().getString("voice","shira");return SpeechHost.validVoice(v)?v:"shira";}
@@ -76,6 +76,7 @@ public final class BlueService extends TextToSpeechService{
     TtsValidation.Failure failure=TtsValidation.request(store.isReady(),req.getLanguage(),SpeechHost.validVoice(voice),seq);
     if(failure!=null){reject(terminal,failure==TtsValidation.Failure.MODEL_NOT_READY?TextToSpeech.ERROR_NOT_INSTALLED_YET:TextToSpeech.ERROR_INVALID_REQUEST,failure);return;}
     if(epoch!=stopEpoch.get())return;
+    if(host.paused()){terminal.error(TextToSpeech.ERROR_SYNTHESIS);return;}
     if(cb.start(44100,AudioFormat.ENCODING_PCM_16BIT,1)!=TextToSpeech.SUCCESS){
         if(epoch==stopEpoch.get())reject(terminal,TextToSpeech.ERROR_OUTPUT,TtsValidation.Failure.CALLBACK_START);
         return;

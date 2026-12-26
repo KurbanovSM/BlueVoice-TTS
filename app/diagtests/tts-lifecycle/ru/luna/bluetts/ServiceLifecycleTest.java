@@ -19,6 +19,10 @@ public final class ServiceLifecycleTest {
   check(s.onLoadVoice("maya")==TextToSpeech.SUCCESS,"Maya selectable");
   Sink out=new Sink();s.onSynthesizeText(new SynthesisRequest("maya","rus","Test"),out);
   check(out.starts==1&&out.outputs==1&&out.errors==0&&out.dones==1,"standard callback");
+  SpeechHost.blocked=true;int count=SpeechHost.warmCount;
+  s.onLoadVoice("maya");Sink paused=new Sink();s.onSynthesizeText(new SynthesisRequest("maya","rus","Test"),paused);
+  check(SpeechHost.warmCount==count&&paused.starts==0&&paused.errors==1&&paused.dones==1&&SpeechHost.speakCount==1,"safe mode");
+  SpeechHost.blocked=false;
   s.onDestroy();
   ModelStore.ready=false;SpeechHost.warmCount=0;BlueService missing=new BlueService();missing.onCreate();
   check(TextToSpeechService.bootResult==TextToSpeech.LANG_MISSING_DATA&&missing.onGetVoices().isEmpty()&&SpeechHost.warmCount==0,"missing model startup safely reports");

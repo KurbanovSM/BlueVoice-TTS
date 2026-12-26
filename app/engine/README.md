@@ -5,7 +5,7 @@ Build from MamboTTS commit `30db70df89c540d646bd829695447003b2392ac5`, staged at
 ## Build
 
 - Linux x86_64 Android NDK r28c, Rust 1.97.1 with `aarch64-linux-android` target, Python 3, JDK/Android packaging tools.
-- ONNX Runtime Android AAR version 1.23.2 in `../../tools/ort.aar` (API 23).
+- ONNX Runtime Android AAR version 1.24.3 in `../../tools/ort-1.24.3.aar` (C API 24, supports API 23).
 - Run `../build/build-native.sh` from the engine directory; the script uses the prepared sources, pinned Cargo.lock and the isolated toolchain installed by the build bootstrap.
 - Package `java/ru/luna/bluetts/Engine.java`, `lib/arm64-v8a/libblue_android.so` and `lib/arm64-v8a/libonnxruntime.so`. Android ABI arm64-v8a, minimum Android API 24. Ensure native shared libraries have correct alignment and are accessible to the app loader. No ORT Java classes are needed.
 

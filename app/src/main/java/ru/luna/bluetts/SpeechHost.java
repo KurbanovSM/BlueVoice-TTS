@@ -14,6 +14,7 @@ public final class SpeechHost {
     public static final String AUTO_WARM="auto_warm";
     private static volatile SpeechHost instance;
     public static SpeechHost get(Context c){SpeechHost h=instance;if(h==null)synchronized(SpeechHost.class){if(instance==null)instance=new SpeechHost(c.getApplicationContext());h=instance;}return h;}
+    private final EngineCrashGuard recovery;
     private final ModelStore store;private final VulkanGuard guard;private Engine engine;
     private volatile int lastThreads,lastRequested=-1,lastEffective=-1; private String fallbackOverride="";
     // The short state lock is never held while JNI, filesystem IO, a PCM sink or
@@ -27,6 +28,7 @@ public final class SpeechHost {
     private static final long WARM_WAIT_MS=60_000L;
     private SpeechHost(Context c){
         store=new ModelStore(c);
+        recovery=new EngineCrashGuard(c.getSharedPreferences("blue_engine_guard",Context.MODE_PRIVATE));
         SharedPreferences p=c.getSharedPreferences("blue_vulkan_guard",Context.MODE_PRIVATE);
         guard=new VulkanGuard(new VulkanGuard.Store(){
             public boolean pending(){return p.getBoolean("pending",false);}
@@ -34,6 +36,8 @@ public final class SpeechHost {
             public boolean write(boolean pending,boolean blocked){return p.edit().putBoolean("pending",pending).putBoolean("blocked",blocked).commit();}
         });
     }
+    public boolean paused(){return recovery.paused();}
+    public String recoveryNotice(){return recovery.notice();}
     public boolean vulkanBlocked(){return guard.blocked();}
     public boolean retryVulkan(){
         boolean ok=guard.retry();
@@ -58,7 +62,7 @@ public final class SpeechHost {
         if(threads<1||threads>8)throw new IllegalArgumentException("Число потоков: 1–8");
         final int requested=safeMode(mode);final long epoch;
         synchronized(work){
-            if(warming||speaking||unloading||waitingSpeech>0||manualUnloaded||matches(threads,requested)
+            if(paused()||warming||speaking||unloading||waitingSpeech>0||manualUnloaded||matches(threads,requested)
                     ||(failedWarmThreads==threads&&failedWarmMode==requested))return false;
             warming=true;epoch=generation.get();
         }
@@ -80,6 +84,7 @@ public final class SpeechHost {
                     failedWarmThreads=threads;failedWarmMode=requested;
                     result=withTiming(new RunReport(requested,"UNKNOWN","load_failed","","",-1),timing,false);
                 }finally{
+                    if(timing.marked)recovery.finish(timing.verified);
                     if(choice!=null&&choice.marked)guard.finish();
                     synchronized(work){warming=false;work.notifyAll();}
                 }
@@ -214,7 +219,11 @@ public final class SpeechHost {
                 return run(text,voice,steps,speed,stopped,outputStarted,callback,timing);
             } finally { report.accept(withTiming(readReport(requested,beforeFlows,priorFallback),timing,true)); }
         }catch(Exception|LinkageError failure){if(!initialPublished&&timing.loadAttempts>0)report.accept(withTiming(readReport(requested,-1,null),timing,false));throw failure;}
-        finally{if(choice!=null&&choice.marked)guard.finish();finishSpeech();}
+        finally{
+            if(timing.marked)recovery.finish(timing.verified);
+            if(choice!=null&&choice.marked)guard.finish();
+            finishSpeech();
+        }
     }
     private static final class ModeChoice {
         final int effective;final String reason;final boolean marked;
@@ -244,8 +253,9 @@ public final class SpeechHost {
     private void loadInto(int threads,int mode,Timing timing){
         engine=timedLoad(threads,mode,timing);loaded=true;
     }
-    private static final class Timing {final AtomicBoolean nativeStarted=new AtomicBoolean();long loadNs;int loadAttempts;String cache="н/д";}
+    private static final class Timing {boolean marked,verified;final AtomicBoolean nativeStarted=new AtomicBoolean();long loadNs;int loadAttempts;String cache="н/д";}
     private Engine timedLoad(int threads,int mode,Timing timing) {
+        recovery.mark("загрузка",mode);timing.marked=true;
         long start=System.nanoTime();timing.loadAttempts++;if("warm".equals(timing.cache))timing.cache="warm+reload";
         try{return Engine.load(store.root().getPath(),threads,mode);}finally{timing.loadNs+=Math.max(0,System.nanoTime()-start);}
     }
@@ -256,10 +266,14 @@ public final class SpeechHost {
     }
     private static RunReport notRun(int mode){return new RunReport(mode,"UNKNOWN","not_run","","",-1);}
     private boolean run(String text,String voice,int steps,float speed,BooleanSupplier stopped,AtomicBoolean outputStarted,Engine.Callback callback,Timing timing)throws Exception {
-        return PcmPipeline.run(sink->{timing.nativeStarted.set(true);return engine.synth(text,voice,steps,speed,sink::accept);},stopped,pcm->{
+        recovery.mark("синтез",fallbackOverride.isEmpty()?lastEffective:CPU);
+        timing.marked=true;
+        boolean complete=PcmPipeline.run(sink->{timing.nativeStarted.set(true);return engine.synth(text,voice,steps,speed,sink::accept);},stopped,pcm->{
             if(pcm!=null&&pcm.length>0)outputStarted.set(true);
             return callback.onChunk(pcm);
         });
+        timing.verified=complete&&outputStarted.get();
+        return complete;
     }
     private RunReport readReport(int requested,long beforeFlows,RunReport priorFallback) {
         String provider="UNKNOWN",reason="unknown",details="",vulkan="";

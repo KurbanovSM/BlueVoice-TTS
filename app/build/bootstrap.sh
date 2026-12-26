@@ -16,11 +16,11 @@ fetch() {
 fetch https://dl.google.com/android/repository/build-tools_r35_linux.zip bt.zip bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88
 fetch https://dl.google.com/android/repository/platform-35_r02.zip platform.zip 0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0
 fetch https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.39.0/ecj-3.39.0.jar ecj.jar 01f5a92ac19bb2b3bf85e295a68f2c73c264369109158b566ce9b490af982948
-fetch https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.23.2/onnxruntime-android-1.23.2.aar ort.aar 82048d1f462218adae4ba76477089ab0ba76093d84f733540066db1a8ba6b827
+fetch https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.24.3/onnxruntime-android-1.24.3.aar ort-1.24.3.aar 67397e4a970e75617f765d2015ceaf911917e1d822276cfb5792744e8085cbce
 fetch https://dl.google.com/android/repository/android-ndk-r28c-linux.zip ndk.zip dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f
 unzip -qo bt.zip -d sdk
 unzip -qo platform.zip -d sdk
-unzip -qo ort.aar -d ort
+unzip -qo ort-1.24.3.aar -d ort-1.24.3
 unzip -qo ndk.zip
 export RUSTUP_HOME="$tools/rustup" CARGO_HOME="$tools/cargo"
 if [ ! -x "$CARGO_HOME/bin/rustup" ]; then

@@ -17,6 +17,8 @@ public final class AcceleratorHostTest {
  static final class Memory implements VulkanGuard.Store {boolean p,b,fail;int writes;public boolean pending(){return p;}public boolean blocked(){return b;}public boolean write(boolean p,boolean b){writes++;if(fail)return false;this.p=p;this.b=b;return true;}}
  public static void main(String[] args)throws Exception {
   eq(!host.isLoaded()&&!host.isBusy(),"cold state");
+  eq(host.paused()&&!host.prewarm(4,2,r->{}),"first run requires explicit test");
+  eq(invoke(0)&&!host.paused(),"successful manual speech enables warmup");
   Engine.loadEntered=new CountDownLatch(1);Engine.loadGate=new CountDownLatch(1);
   CountDownLatch warmReport=new CountDownLatch(1);
   eq(host.prewarm(4,SpeechHost.DEFAULT_MODE,r->{report.set(r);warmReport.countDown();}),"prewarm admitted");

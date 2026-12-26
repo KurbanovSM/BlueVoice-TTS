@@ -20,7 +20,9 @@ public final class Engine implements AutoCloseable {
     }
     public static Engine load(String modelRoot,int threads,int mode) {
         if (modelRoot == null || threads < 1 || threads > 8 || mode<CPU || mode>VULKAN) throw new IllegalArgumentException("modelRoot / threads (1–8) / mode");
-        return new Engine(nativeLoad(modelRoot,threads,mode));
+        long handle=nativeLoad(modelRoot,threads,mode);
+        if(handle==0)throw new IllegalStateException("Движок не загрузился");
+        return new Engine(handle);
     }
     public synchronized boolean synth(String text, String voice, int steps, float speed, Callback callback) {
         if (handle == 0) throw new IllegalStateException("Engine is closed");

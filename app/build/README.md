@@ -4,7 +4,7 @@ Requirements: JRE 21 including keytool, curl, unzip, zip, GNU binutils (readelf)
 
 1. `./bootstrap.sh` downloads pinned public Android SDK build tools/platform, ECJ and ONNX Runtime AAR, Android NDK, and Rust 1.97.1 to the sibling tools folder. SHA256s reflect the exact build archives; no existing tools or model blobs are embedded in the project archive.
 2. `./build-native.sh` builds the genuine ARM64 Rust JNI library; it must export the Engine JNI functions used by Java.
-3. `./build-apk.sh` compiles the Java and resources, packages the native runtime, aligns the APK with 16KiB pages, requires explicit signing credentials, signs the APK, verifies signature/alignment, and inspects manifest. Output: `BlueVoice-TTS-0.2.0-arm64.apk` in build/. A locally generated key is unique to each environment; to install updates, preserve that key securely. It must not be added to a source archive.
+3. `./build-apk.sh` compiles the Java and resources, packages the native runtime, aligns the APK with 16KiB pages, requires explicit signing credentials, signs the APK, verifies signature/alignment, and inspects manifest. Output: `BlueVoice-TTS-0.2.1-arm64.apk` in build/. A locally generated key is unique to each environment; to install updates, preserve that key securely. It must not be added to a source archive.
 4. Use only a compatible Android arm64 device, API 29 or later; install manually or with Android Debug Bridge if desired. Build and packaging checks are not device/runtime synthesis validation.
 
 Model downloads/voice packs should be tested on-device using the app's documented flow; do not treat successful signing as proof of speech synthesis.
