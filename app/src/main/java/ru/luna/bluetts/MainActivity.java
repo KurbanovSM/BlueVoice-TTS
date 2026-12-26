@@ -319,6 +319,12 @@ public final class MainActivity extends Activity {
         LinearLayout c=card(diagnosticPage);
         label(c,"Замеры синтеза и устройства. Исходный текст не записывается в журнал.",14);
         diagnosticStatus=label(c,"",14);diagnosticText=label(c,"",14);diagnosticText.setTextIsSelectable(true);
+        String report=EngineCrashGuard.report(getSharedPreferences(EngineCrashGuard.PREFS,MODE_PRIVATE));
+        if(!report.isEmpty())button(c,"Поделиться отчётом об ошибке",()->{
+            Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report);
+            try{startActivity(Intent.createChooser(send,"Поделиться отчётом"));}
+            catch(android.content.ActivityNotFoundException e){diagnosticStatus.setText("Нет приложения для отправки отчёта.");}
+        });
         test=primary(c,"Тест контрольного текста (без звука)",()->synthesize(true));
         diagnosticStop=button(c,"Остановить / отменить",this::requestStop);
         button(c,"Экспортировать локальный журнал",this::chooseExport);

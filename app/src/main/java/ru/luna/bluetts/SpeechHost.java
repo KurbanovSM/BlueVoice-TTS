@@ -44,7 +44,7 @@ public final class SpeechHost {
         policy=ModelMemoryPolicy.read(settings);
         idleUnloaded=settings.getBoolean(IDLE_KEY,false);
         store=new ModelStore(c);
-        recovery=new EngineCrashGuard(c.getSharedPreferences("blue_engine_guard",Context.MODE_PRIVATE));
+        recovery=new EngineCrashGuard(c.getSharedPreferences(EngineCrashGuard.PREFS,Context.MODE_PRIVATE));
         SharedPreferences p=c.getSharedPreferences("blue_vulkan_guard",Context.MODE_PRIVATE);
         guard=new VulkanGuard(new VulkanGuard.Store(){
             public boolean pending(){return p.getBoolean("pending",false);}
