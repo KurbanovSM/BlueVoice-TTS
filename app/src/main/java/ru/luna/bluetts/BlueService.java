@@ -19,7 +19,7 @@ public final class BlueService extends TextToSpeechService{
  private void maybeWarm(){
     // No model/download or GPU work on the service's main/binder thread; an
     // incomplete install is a no-op, allowing the next language/voice load to retry.
-    if(frameworkReady&&!host.paused()&&prefs().getBoolean(SpeechHost.AUTO_WARM,true)&&store.isReady())
+    if(frameworkReady&&!host.paused()&&store.isReady())
         host.prewarm(threads(),MainActivity.readMode(prefs()),r->{});
  }
  private String defaultVoice(){String v=prefs().getString("voice","shira");return SpeechHost.validVoice(v)?v:"shira";}
@@ -69,6 +69,7 @@ public final class BlueService extends TextToSpeechService{
  @Override protected void onSynthesizeText(SynthesisRequest req,SynthesisCallback cb){
    final long epoch=stopEpoch.get();long test=-1;boolean monitoring=false;
    final Terminal terminal=new Terminal(cb);
+   final Runnable release=host.reserveSpeech();
    final long[] frames={0};final boolean[] outputRejected={false};
    try {
     String voice=resolveVoice(req.getVoiceName());
@@ -113,7 +114,7 @@ public final class BlueService extends TextToSpeechService{
       if(epoch==stopEpoch.get())terminal.error(TextToSpeech.ERROR_SYNTHESIS);
    }finally{
       try{if(monitoring)diagnostics.stop();}
-      finally{terminal.done();}
+      finally{try{terminal.done();}finally{release.run();}}
    }
  }
 }

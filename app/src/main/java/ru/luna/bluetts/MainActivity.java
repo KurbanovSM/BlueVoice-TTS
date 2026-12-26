@@ -12,7 +12,6 @@ import android.graphics.drawable.StateListDrawable;
 import android.text.TextWatcher;
 import android.text.Editable;
 import android.view.Gravity;
-import android.widget.Switch;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
@@ -44,7 +43,6 @@ public final class MainActivity extends Activity {
     public static final String SETTINGS = "blue_settings";
     public static final String ACCELERATOR = "experimental_nnapi";
     public static final String EXECUTION_MODE = "execution_mode";
-    public static final String AUTO_WARM = "auto_warm";
     public static int readMode(SharedPreferences p) {
         return SpeechHost.safeMode(p.contains(EXECUTION_MODE)?p.getInt(EXECUTION_MODE,SpeechHost.DEFAULT_MODE):
                 (p.getBoolean(ACCELERATOR,false)?SpeechHost.NNAPI:SpeechHost.DEFAULT_MODE));
@@ -67,7 +65,7 @@ public final class MainActivity extends Activity {
     private TextView modelStatus, homeModelStatus, status, qualityLabel, speedLabel, cpuLabel, diagnosticText, diagnosticStatus;
     private TextView statStart, statWords, statPcm, statPace, statsHint, charCount, settingsStatus;
     private Button modelShortcut;
-    private Switch warmSwitch;
+    private Spinner memoryPolicy;
     private ProgressBar progress;
     private Button download, speak, stop, unload, test, diagnosticStop, settingsButton;
     private Spinner voice;
@@ -256,15 +254,24 @@ public final class MainActivity extends Activity {
         });
         cpuLabel=label(engine,"",16);cpu=slider(engine,9,prefs.getInt("cpu_percent",50)/10-1,()->{settingsChanged();scheduleWarm();});
         label(engine,"CPU: ограничение по числу потоков, а не строгий процент загрузки.",13);
-        gap(engine,8);warmSwitch=new Switch(this);warmSwitch.setText("Автопрогрев модели");warmSwitch.setTextSize(16);warmSwitch.setTextColor(NAVY);
-        warmSwitch.setThumbTintList(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_checked},new int[]{}},new int[]{0xffaeb9c4,BLUE,0xffe6edf2}));
-        warmSwitch.setTrackTintList(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_checked},new int[]{}},new int[]{0xffd5dde5,0xff87b9f1,0xffaab7c4}));
-        warmSwitch.setChecked(prefs.getBoolean(AUTO_WARM,true));engine.addView(warmSwitch,new LinearLayout.LayoutParams(-1,dp(50)));
-        warmSwitch.setOnCheckedChangeListener((b,on)->{
-            prefs.edit().putBoolean(AUTO_WARM,on).apply();
-            if(on){manualUnload=false;scheduleWarm();}else{warmScheduled=false;ui.removeCallbacks(changeWarm);}
+        gap(engine,8);
+        label(engine,"Управление моделью",16);
+        ModelMemoryPolicy[] policies=ModelMemoryPolicy.values();
+        String[] names=new String[policies.length];
+        for(int i=0;i<names.length;i++)names[i]=policies[i].title;
+        memoryPolicy=selector(engine,names);
+        memoryPolicy.setSelection(speech.policy().ordinal());
+        TextView memoryNote=label(engine,speech.policy().description,13);
+        memoryPolicy.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(android.widget.AdapterView<?> a,View v,int position,long id){
+                ModelMemoryPolicy next=policies[position];
+                if(next==speech.policy())return;
+                speech.setPolicy(next);
+                memoryNote.setText(next.description);
+                scheduleWarm();
+            }
+            public void onNothingSelected(android.widget.AdapterView<?> a){}
         });
-        label(engine,"Подготовка при запуске ускоряет первую реплику. В памяти модель ждёт запрос без непрерывного расчёта.",13);
         LinearLayout androidCard=card(settingsPage);heading(androidCard,"Системная озвучка Android");
         label(androidCard,"Выберите BlueVoice TTS в настройках синтеза речи, чтобы использовать его в других приложениях.",14);
         button(androidCard,"Открыть системные настройки TTS",this::openAndroidTts);
@@ -332,7 +339,7 @@ public final class MainActivity extends Activity {
         if(!uiReady)return;warmingRequested=false;warmScheduled=true;ui.removeCallbacks(changeWarm);ui.postDelayed(changeWarm,500);
     }
     private void maybeWarm(boolean forced){
-        if(speech.paused()||!uiReady||destroyed||!resumed||manualUnload||speech.isManualUnloaded()||!prefs.getBoolean(AUTO_WARM,true)||!model.isReady()
+        if(speech.paused()||!uiReady||destroyed||!resumed||manualUnload||speech.isManualUnloaded()||speech.isIdleUnloaded()||speech.policy()==ModelMemoryPolicy.DEMAND||!model.isReady()
                 ||DownloadService.snapshot().active()||busy||speech.isBusy()||speech.isUnloading()||(!forced&&(warmingRequested||warmScheduled)))return;
         int th=threadsForPercent(prefs.getInt("cpu_percent",50));
         int mode=readMode(prefs);
@@ -387,7 +394,7 @@ public final class MainActivity extends Activity {
         stop.setEnabled(downloading);stop.setVisibility(downloading?View.VISIBLE:View.GONE);
         diagnosticStop.setEnabled(busy&&!cancelled.get()||downloading);
         voice.setEnabled(!occupied);quality.setEnabled(!occupied);speed.setEnabled(!occupied);input.setEnabled(!occupied);
-        cpu.setEnabled(!occupied&&!warming);accelerator.setEnabled(!occupied&&!warming);warmSwitch.setEnabled(!occupied&&!warming);
+        cpu.setEnabled(!occupied&&!warming);accelerator.setEnabled(!occupied&&!warming);memoryPolicy.setEnabled(!occupied&&!warming);
         modelShortcut.setVisibility(ready?View.GONE:View.VISIBLE);
         settingsButton.setEnabled(true);
     }
@@ -400,6 +407,10 @@ public final class MainActivity extends Activity {
         boolean ready=model.isReady();
         String shortStatus=!ready?"Модель не установлена":speech.isUnloading()?"Выгружается…":speech.isWarming()
                 ?"Модель готовится…":speech.isLoaded()?"Движок в памяти":"Модель установлена";
+        if(ready&&speech.isIdleUnloaded()&&!speech.isBusy()) {
+            shortStatus="Модель выгружена после простоя. Загрузится при следующей озвучке.";
+            engineReport=null;
+        }
         if(ready&&speech.paused()&&!speech.isBusy())shortStatus=speech.recoveryNotice();
         modelStatus.setText(shortStatus+(!ready?String.format(Locale.forLanguageTag("ru")," · %.1f МБ для загрузки",model.downloadBytes()/1_000_000.0):"\nОзвучивание без интернета."));
         homeModelStatus.setText(shortStatus);homeModelStatus.setTextColor(ready&&!speech.isWarming()&&!speech.isUnloading()?SUCCESS:MUTED);
@@ -544,6 +555,17 @@ public final class MainActivity extends Activity {
             statsHint.setText(silent?"Тихий тест: нет измерения звука.":"Старт — возврат AudioTrack.play(), не измерение звука у динамика.");
         }
     }
+    private void executeSpeech(Runnable task) {
+        Runnable release=speech.reserveSpeech();
+        try {
+            worker.execute(()->{
+                try { task.run(); } finally { release.run(); }
+            });
+        } catch(RuntimeException|Error failure) {
+            release.run();
+            throw failure;
+        }
+    }
     private void synthesize(boolean sample) {
         String text=sample?SAMPLE:input.getText().toString().trim();
         if(text.isEmpty()){setStatus("Введите текст для озвучивания");return;}
@@ -557,7 +579,7 @@ public final class MainActivity extends Activity {
         final int n=quality.getProgress()+5, th=threadsForPercent((cpu.getProgress()+1)*10);
         final float pace=(speed.getProgress()+80)/100f;
         final int useMode=SpeechHost.safeMode(accelerator.getSelectedItemPosition());
-        worker.execute(()->{
+        executeSpeech(()->{
             long id=diagnostics.beginTest(sample,false,selected,n,pace,th,useMode);
             final SpeechHost.RunReport[] runReport={new SpeechHost.RunReport(useMode,"UNKNOWN","not_run","","",-1)};
             final long[] frames={0};final boolean[] started={false};
@@ -609,7 +631,7 @@ public final class MainActivity extends Activity {
             }
         });
     }
-    private void refreshDiagnostics() { if(diagnosticsVisible && !destroyed) diagnosticText.setText(diagnostics.currentStats()); }
+    private void refreshDiagnostics() { if(diagnosticsVisible && !destroyed) diagnosticText.setText(speech.memoryStatus()+"\n"+diagnostics.currentStats()); }
     private final Runnable tick=new Runnable(){public void run(){if(resumed&&!destroyed){
         refreshDownload();refreshDiagnostics();refreshAcceleratorNote();
         if(manualUnload&&!speech.isManualUnloaded()&&speech.isLoaded())manualUnload=false;
@@ -633,7 +655,7 @@ public final class MainActivity extends Activity {
         });
     }
     @Override protected void onStart() { super.onStart(); diagnostics.start(); }
-    @Override protected void onResume() { super.onResume(); resumed=true;warmingRequested=false;ui.removeCallbacks(tick);ui.post(tick);refreshModel();refreshDownload();refreshButtons(); }
+    @Override protected void onResume() { super.onResume(); speech.checkIdleDeadline(); resumed=true;warmingRequested=false;ui.removeCallbacks(tick);ui.post(tick);refreshModel();refreshDownload();refreshButtons(); }
     @Override protected void onPause() { resumed=false;warmScheduled=false;ui.removeCallbacks(tick);ui.removeCallbacks(changeWarm);super.onPause(); }
     @Override protected void onStop() { requestStopLocal();diagnostics.stop();super.onStop(); }
     @Override protected void onDestroy() {

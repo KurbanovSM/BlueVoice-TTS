@@ -11,7 +11,18 @@ import java.util.function.Consumer;
 /** One model per process, for both system clients and studio. Offline synthesis path only. */
 public final class SpeechHost {
     public static final int CPU=0, NNAPI=1, VULKAN=2, DEFAULT_MODE=VULKAN;
-    public static final String AUTO_WARM="auto_warm";
+    // All admission, timer invalidation and release reservations share work.
+    // The timer never increments generation (which would cancel active speech).
+    private static final long IDLE_MS = 180_000L;
+    private static final String IDLE_KEY = "model_idle_unloaded";
+    private final IdleScheduler scheduler;
+    private final SharedPreferences settings;
+    private volatile ModelMemoryPolicy policy;
+    private volatile boolean idleUnloaded;
+    private long idleVersion, idleDeadline;
+    private Runnable cancelTask;
+    private int reservations;
+
     private static volatile SpeechHost instance;
     public static SpeechHost get(Context c){SpeechHost h=instance;if(h==null)synchronized(SpeechHost.class){if(instance==null)instance=new SpeechHost(c.getApplicationContext());h=instance;}return h;}
     private final EngineCrashGuard recovery;
@@ -26,7 +37,12 @@ public final class SpeechHost {
     private final List<Runnable> unloadCallbacks=new ArrayList<>();
     private final AtomicLong generation=new AtomicLong();
     private static final long WARM_WAIT_MS=60_000L;
-    private SpeechHost(Context c){
+    private SpeechHost(Context c){this(c, new IdleScheduler.Worker());}
+    SpeechHost(Context c, IdleScheduler scheduler){
+        this.scheduler=scheduler;
+        settings=c.getSharedPreferences("blue_settings",Context.MODE_PRIVATE);
+        policy=ModelMemoryPolicy.read(settings);
+        idleUnloaded=settings.getBoolean(IDLE_KEY,false);
         store=new ModelStore(c);
         recovery=new EngineCrashGuard(c.getSharedPreferences("blue_engine_guard",Context.MODE_PRIVATE));
         SharedPreferences p=c.getSharedPreferences("blue_vulkan_guard",Context.MODE_PRIVATE);
@@ -36,6 +52,108 @@ public final class SpeechHost {
             public boolean write(boolean pending,boolean blocked){return p.edit().putBoolean("pending",pending).putBoolean("blocked",blocked).commit();}
         });
     }
+
+    ModelMemoryPolicy policy() { return policy; }
+    boolean isIdleUnloaded() { return idleUnloaded; }
+
+    void setPolicy(ModelMemoryPolicy next) {
+        synchronized(work) {
+            if (next == policy) return;
+            policy = next;
+            scheduleIdleLocked();
+        }
+        settings.edit().putString(ModelMemoryPolicy.KEY, next.name()).apply();
+    }
+
+    // Reserve before queuing local work or preparing Android's callback.
+    // The reservation also covers draining AudioTrack after the last PCM.
+    Runnable reserveSpeech() {
+        synchronized(work) {
+            reservations++;
+            cancelIdleLocked();
+        }
+        AtomicBoolean closed = new AtomicBoolean();
+        return () -> {
+            if (closed.getAndSet(true)) return;
+            synchronized(work) {
+                reservations--;
+                scheduleIdleLocked();
+            }
+        };
+    }
+
+    private boolean mayUnloadLocked() {
+        return loaded && policy != ModelMemoryPolicy.KEEP && !speaking && !warming
+                && !unloading && waitingSpeech == 0 && reservations == 0;
+    }
+
+    private void cancelIdleLocked() {
+        idleVersion++;
+        if (cancelTask != null) cancelTask.run();
+        cancelTask = null;
+    }
+
+    private void scheduleIdleLocked() {
+        cancelIdleLocked();
+        if (!mayUnloadLocked()) return;
+        long version = idleVersion;
+        long delay = Math.max(0, idleDeadline - scheduler.now());
+        cancelTask = scheduler.schedule(delay, () -> expire(version));
+    }
+
+    // ScheduledThreadPoolExecutor may sleep through the deadline in deep sleep.
+    // Recheck elapsed time on resume and before accepting speculative warmups.
+    boolean checkIdleDeadline() {
+        synchronized(work) {
+            if (!mayUnloadLocked() || scheduler.now() < idleDeadline) return false;
+            scheduleIdleLocked();
+            return true;
+        }
+    }
+
+    private void expire(long version) {
+        synchronized(work) {
+            if (version != idleVersion || !mayUnloadLocked()) return;
+            if (scheduler.now() < idleDeadline) {
+                scheduleIdleLocked();
+                return;
+            }
+            cancelTask = null;
+            idleVersion++;
+            unloading = true;
+            idleUnloaded = true;
+        }
+        try {
+            // Persist separately from the native crash marker, even across service restarts.
+            try { settings.edit().putBoolean(IDLE_KEY, true).commit(); }
+            catch (RuntimeException ignored) { /* still suppress warmup in this process */ }
+            releaseLocked();
+        } finally {
+            finishUnload();
+        }
+    }
+
+    private void finishUnload() {
+        final List<Runnable> callbacks;
+        synchronized(work) {
+            unloading = false;
+            callbacks = new ArrayList<>(unloadCallbacks);
+            unloadCallbacks.clear();
+            work.notifyAll();
+        }
+        for (Runnable r : callbacks) try { r.run(); } catch (RuntimeException ignored) {}
+    }
+
+    String memoryStatus() {
+        synchronized(work) {
+            String state = unloading ? "Выгрузка" : speaking ? "Синтез" : warming ? "Прогрев"
+                    : loaded ? "В памяти" : manualUnloaded ? "Выгружена вручную"
+                    : idleUnloaded ? "Выгружена после простоя" : "Не загружена";
+            long seconds = Math.max(0, idleDeadline - scheduler.now() + 999) / 1000;
+            return policy.title + " · " + state + (cancelTask == null ? "" : " · до выгрузки " + seconds + " с");
+        }
+    }
+
     public boolean paused(){return recovery.paused();}
     public String recoveryNotice(){return recovery.notice();}
     public boolean vulkanBlocked(){return guard.blocked();}
@@ -62,9 +180,9 @@ public final class SpeechHost {
         if(threads<1||threads>8)throw new IllegalArgumentException("Число потоков: 1–8");
         final int requested=safeMode(mode);final long epoch;
         synchronized(work){
-            if(paused()||warming||speaking||unloading||waitingSpeech>0||manualUnloaded||matches(threads,requested)
+            if(checkIdleDeadline()||policy==ModelMemoryPolicy.DEMAND||idleUnloaded||reservations>0||paused()||warming||speaking||unloading||waitingSpeech>0||manualUnloaded||matches(threads,requested)
                     ||(failedWarmThreads==threads&&failedWarmMode==requested))return false;
-            warming=true;epoch=generation.get();
+            cancelIdleLocked();warming=true;epoch=generation.get();
         }
         try {
             new Thread(()->{
@@ -86,12 +204,12 @@ public final class SpeechHost {
                 }finally{
                     if(timing.marked)recovery.finish(timing.verified);
                     if(choice!=null&&choice.marked)guard.finish();
-                    synchronized(work){warming=false;work.notifyAll();}
+                    synchronized(work){warming=false;idleDeadline=scheduler.now()+IDLE_MS;scheduleIdleLocked();work.notifyAll();}
                 }
                 if(report!=null)try{report.accept(result);}catch(RuntimeException ignored){}
             },"BlueVoice-prewarm").start();
         }catch(RuntimeException|Error failure){
-            synchronized(work){warming=false;work.notifyAll();}
+            synchronized(work){warming=false;idleDeadline=scheduler.now()+IDLE_MS;scheduleIdleLocked();work.notifyAll();}
             throw failure;
         }
         return true;
@@ -99,7 +217,7 @@ public final class SpeechHost {
     private boolean admitSpeech(BooleanSupplier stopped)throws InterruptedException{
         final long deadline=System.nanoTime()+WARM_WAIT_MS*1_000_000L;
         synchronized(work){
-            waitingSpeech++;
+            cancelIdleLocked();waitingSpeech++;
             try{
                 while((warming||unloading)&&!stopped.getAsBoolean()){
                     long remaining=(deadline-System.nanoTime())/1_000_000L;
@@ -108,11 +226,21 @@ public final class SpeechHost {
                 }
                 if(speaking||stopped.getAsBoolean())return false;
                 speaking=true;manualUnloaded=false;failedWarmMode=-1;return true;
-            }finally{waitingSpeech--;}
+            }finally{waitingSpeech--;if(!speaking)scheduleIdleLocked();}
         }
     }
     private void finishSpeech(){
-        synchronized(work){speaking=false;work.notifyAll();}
+        if(loaded && idleUnloaded) {
+            try { settings.edit().putBoolean(IDLE_KEY,false).commit(); }
+            catch(RuntimeException ignored) {}
+            idleUnloaded=false;
+        }
+        synchronized(work){
+            speaking=false;
+            idleDeadline=scheduler.now()+IDLE_MS;
+            scheduleIdleLocked();
+            work.notifyAll();
+        }
     }
     public static final String[] VOICES={"shira","maya","lily","emma","sara","noa","tamar","yael","adam","ariel","daniel","david","ethan","jonathan","michael"};
     public static boolean validVoice(String name){for(String v:VOICES)if(v.equals(name))return true;return false;}
@@ -293,7 +421,7 @@ public final class SpeechHost {
     public void unload(){unload(null);}
     public void unload(Runnable completion){
         synchronized(work){
-            manualUnloaded=true;
+            cancelIdleLocked();manualUnloaded=true;
             if(completion!=null)unloadCallbacks.add(completion);
             if(unloading)return;
             unloading=true;generation.incrementAndGet();work.notifyAll();
@@ -307,9 +435,7 @@ public final class SpeechHost {
                     }
                     releaseLocked();
                 }finally{
-                    final List<Runnable> callbacks;
-                    synchronized(work){unloading=false;callbacks=new ArrayList<>(unloadCallbacks);unloadCallbacks.clear();work.notifyAll();}
-                    for(Runnable r:callbacks)try{r.run();}catch(RuntimeException ignored){}
+                    finishUnload();
                     if(interrupted)Thread.currentThread().interrupt();
                 }
             },"BlueVoice-unload").start();

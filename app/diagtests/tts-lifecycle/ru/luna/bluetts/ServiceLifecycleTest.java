@@ -29,6 +29,7 @@ public final class ServiceLifecycleTest {
   Sink no=new Sink();missing.onSynthesizeText(new SynthesisRequest("maya","rus","Test"),no);check(no.starts==0&&no.errors==1&&no.dones==1,"missing model terminal callback");
   missing.onDestroy();
   ModelStore.ready=true;TextToSpeechService.defaultLanguage="eng";new BlueService().onCreate();check(TextToSpeechService.bootResult==TextToSpeech.LANG_NOT_SUPPORTED,"unsupported device locale does not crash");
+  check(SpeechHost.reservations==0,"all requests released");
   System.out.println("PASS: AOSP synchronous onLoadLanguage during super.onCreate, ready/missing model, unsupported locale, 15 voices, selected voice and terminal callback. No real device audio.");
  }
 }

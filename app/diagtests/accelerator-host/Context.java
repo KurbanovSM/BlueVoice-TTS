@@ -13,6 +13,7 @@ public class Context {
         private final Map<String,Object> pending=new HashMap<>();
         public Editor putBoolean(String key,boolean value){pending.put(name+key,value);return this;}
         public Editor putString(String key,String value){pending.put(name+key,value);return this;}
+        public void apply(){commit();}
         public boolean commit(){if(failWrites)return false;values.putAll(pending);return true;}
     };}
  };}
